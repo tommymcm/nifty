@@ -12,6 +12,8 @@
 #include "nifty/cast.hh"
 #include "nifty/constraints.hh"
 
+#include <iostream>
+
 namespace nifty {
 
 struct Constraint {
@@ -23,6 +25,7 @@ struct Constraint {
 };
 
 void insert_uses(std::set<llvm::Use *> &uses, llvm::Value *value) {
+  if(isa<llvm::Constant>(value)) return;
   for (llvm::Use &use : value->uses())
     uses.insert(&use);
 }

@@ -185,12 +185,83 @@ void create_loads(llvm::SetVector<llvm::Value *> *values,
 }
 
 // COEXTRACTION
+//@ This function sets up the function to have the correct cocka2_value in case
+// the basic block is terminated with a switch instruction
+llvm::Value *switch_term(
+    llvm::SwitchInst *sw,
+    llvm::IRBuilder<> *builder,
+    llvm::BasicBlock *cloned_start,
+    llvm::Instruction *cloned_term,
+    llvm::LLVMContext *context,
+    llvm::ReversePostOrderTraversal<llvm::Function *> *rpo) {
+  unsigned num_succ = cloned_term->getNumSuccessors();
+  // Only one successor is the default one, equivalent to unconditional branch
+  NIFTY_ASSERT(num_succ && num_succ > 1,
+               "UNIMPLEMENTED CASE OF SWITCH ONLY WITH DEFAULT CASE");
+  // DenseMap is faster than SetVector for index lookups
+  llvm::MapVector<llvm::BasicBlock *, llvm::Constant *> non_local;
+  for (unsigned i = 0; i < num_succ; i++) {
+    non_local[sw->getSuccessor(i)] = NULL;
+  }
+  unsigned i = 0;
+
+  for (llvm::BasicBlock *block : *rpo) {
+    if (non_local.contains(block) && !non_local[block]) {
+      non_local[block] =
+          llvm::ConstantInt::get(llvm::Type::getInt64Ty(*context), i);
+      num_succ--;
+    }
+    if (!num_succ)
+      break;
+    i++;
+  }
+  // Multiple levels of select
+  llvm::Value *switch_value = sw->getCondition();
+  llvm::Type *switch_ty = switch_value->getType();
+  unsigned num_cases = cloned_term->getNumSuccessors();
+
+  // Adding switch conditions
+  llvm::SmallVector<std::pair<llvm::Value *, llvm::BasicBlock *>>
+      switch_conditions;
+  unsigned case_counter = 0;
+  for (llvm::SwitchInst::CaseHandle case_handle : sw->cases()) {
+    llvm::ConstantInt *case_value = case_handle.getCaseValue();
+    llvm::BasicBlock *case_block = case_handle.getCaseSuccessor();
+    llvm::Value *cmp_instr = builder->CreateICmpEQ(
+        switch_value,
+        case_value,
+        "switch_cond_%d" + std::to_string(case_counter++));
+    switch_conditions.emplace_back(cmp_instr, case_block);
+  }
+  // Selecting the correct cocka2_exit_value based on switch conditions and the
+  // corresponding labels The default case is the last
+  llvm::BasicBlock *default_block = sw->getDefaultDest();
+  auto [last_switch_cond, last_block] = switch_conditions[num_cases - 1];
+  llvm::Value *prev_switch =
+      builder->CreateSelect(last_switch_cond,
+                            non_local[last_block],
+                            non_local[default_block],
+                            "switch_%d" + std::to_string(num_cases - 1));
+  for (unsigned i = num_cases - 2; i + 1; i--) {
+    auto [switch_cond, block] = switch_conditions[i];
+    prev_switch =
+        builder->CreateSelect(switch_cond, non_local[block], prev_switch);
+  }
+  llvm::Constant *zero =
+      llvm::ConstantInt::get(llvm::Type::getInt64Ty(*context), 0);
+  return builder->CreateAdd(
+      zero,
+      prev_switch,
+      "cocka2_exit_value_" + cloned_start->getNameOrAsOperand());
+}
 
 std::pair<llvm::Function *, llvm::Function *> extract(
     llvm::ArrayRef<llvm::BasicBlock *> src_blocks,
     llvm::ArrayRef<llvm::BasicBlock *> tgt_blocks,
     llvm::DenseMap<llvm::Value *, llvm::Value *> *vmatchings,
     ExtractOptions options) {
+  std::cerr << "RUNNING ON FUNCTION:"
+            << src_blocks[0]->getParent()->getNameOrAsOperand() << "\n";
   std::pair<llvm::Function *, llvm::Function *> retpair(nullptr, nullptr);
 
   // If no blocks were provided, return NULL.
@@ -292,6 +363,37 @@ std::pair<llvm::Function *, llvm::Function *> extract(
     }
   }
 
+  // Create value mappers.
+  llvm::ValueToValueMapTy src_vmap, tgt_vmap;
+  /*
+  // TOREMOVE Change live-ins to new function arguments
+
+  // Create new FunctionType for new live-in variables.
+  llvm::SmallVector<llvm::Type *> new_args(
+      src_function->getFunctionType()->params());
+  // Intersection live-ins
+  for (llvm::Value *val : src_in_inter) {
+    llvm::Type *val_ty = val->getType();
+    new_args.emplace_back(val_ty);
+  }
+  // Exclusively SRC live-ins
+  for (llvm::Value *val : src_in_excl) {
+    llvm::Type *val_ty = val->getType();
+    new_args.emplace_back(val_ty);
+  }
+  // Exclusively TGT live-ins
+  for (llvm::Value *val : tgt_in_excl) {
+    llvm::Type *val_ty = val->getType();
+    new_args.emplace_back(val_ty);
+  }
+
+  llvm::FunctionType *new_func_ty =
+      llvm::FunctionType::get(src_function->getFunctionType()->getReturnType(),
+                              new_args,
+                              src_function->getFunctionType()->isVarArg());
+  */
+  // TOREMOVE
+
   // Create new functions.
   llvm::Function *src_out_function = llvm::Function::Create(
       src_function->getFunctionType(),
@@ -303,9 +405,40 @@ std::pair<llvm::Function *, llvm::Function *> extract(
       llvm::GlobalVariable::LinkageTypes::ExternalLinkage,
       tgt_function->getName(), // NOTE: consumers should rename.
       tgt_out_module);
-
-  // Create value mappers.
-  llvm::ValueToValueMapTy src_vmap, tgt_vmap;
+  /*
+  // TOREMOVE
+  // Mapping live-in variables to arguments: use llvm::Function getArgsList,
+  // then downcast to llvm::Value
+  unsigned orig_arg_num = src_function->getFunctionType()->getNumParams(),
+           inter_num = src_in_inter.size(), common = orig_arg_num + inter_num,
+  src_excl_num = src_in_excl.size(), tgt_excl_num = tgt_in_excl.size();
+  std::cerr << "START MAPPING\n";
+  // Mapping original arguments.
+  for(unsigned i = 0; i<orig_arg_num ; i++){
+    src_vmap[src_function->getArg(i)] = src_out_function->getArg(i);
+    tgt_vmap[tgt_function->getArg(i)] = tgt_out_function->getArg(i);
+  }
+  std::cerr << "START MAPPING INTER\n";
+  // Mapping variables in the intersection
+  for(unsigned i = 0; i < inter_num ; i++){
+    std::cerr << "GOING THROUGH ARG " << i << "\n";
+    src_vmap[src_in_inter[i]] = src_out_function->getArg(i + orig_arg_num);
+    tgt_vmap[tgt_in_inter[i]] = tgt_out_function->getArg(i + orig_arg_num);
+  }
+  std::cerr << "START EXCL SRC\n";
+  // Mapping exclusively SRC live-ins
+  for(unsigned s_i = 0; s_i < src_excl_num; s_i++){
+    src_vmap[src_in_excl[s_i]] = src_out_function->getArg(common + s_i);
+  }
+  std::cerr << "START MAPPING EXCL TGT\n";
+  // Mapping exclusively TGT live-ins
+  for(unsigned t_i = 0; t_i < tgt_excl_num; t_i++){
+    tgt_vmap[tgt_in_excl[t_i]] = tgt_out_function->getArg(common + src_excl_num
+  + t_i);
+  }
+  std::cerr << "END MAPPING\n";
+  */
+  // TOREMOVE
 
   // Create entry blocks.
   llvm::BasicBlock *src_entry_block =
@@ -475,7 +608,7 @@ std::pair<llvm::Function *, llvm::Function *> extract(
   }
 
   llvm::PHINode *src_exit_phi = nullptr, *tgt_exit_phi = nullptr;
-
+  // COCKA2_TODO: make it a separate function
   if (src_exit_edges.size()) {
     llvm::DenseSet<llvm::BasicBlock *> seen_start_blocks;
     src_builder.SetInsertPoint(src_cocka2_exit_block->getTerminator());
@@ -504,9 +637,21 @@ std::pair<llvm::Function *, llvm::Function *> extract(
 
       llvm::CondBrInst *cond_br = dyn_cast<llvm::CondBrInst>(cloned_term);
       llvm::UncondBrInst *uncond_br = dyn_cast<llvm::UncondBrInst>(cloned_term);
+      llvm::SwitchInst *sw = dyn_cast<llvm::SwitchInst>(cloned_term);
+      llvm::UnreachableInst *unreach =
+          dyn_cast<llvm::UnreachableInst>(cloned_term);
 
+      if (!(cond_br || uncond_br || sw || unreach)) {
+        std::cerr << "MAPPED BLOCK: \n";
+        cloned_start->dump();
+        std::cerr << "Function name: "
+                  << src_blocks[0]->getParent()->getNameOrAsOperand()
+                  << std::endl;
+        std::cerr << "SRC BLOCK name :" << start_block->getNameOrAsOperand()
+                  << std::endl;
+      }
       NIFTY_ASSERT(
-          cond_br || uncond_br,
+          cond_br || uncond_br || sw || unreach,
           "Non-local exit targets must arise from branch instructions!");
       // Unconditional branch -> just the block's reverse post order
       if (uncond_br) {
@@ -537,10 +682,10 @@ std::pair<llvm::Function *, llvm::Function *> extract(
             zero,
             order,
             "cocka2_exit_value_" + cloned_start->getNameOrAsOperand());
-
       }
-      // Conditional branch -> exit_value based on select of the condition
-      else {
+      // Conditional branch/switch -> exit_value based on select of the
+      // condition
+      if (cond_br) {
         llvm::BasicBlock *non_local1 = cond_br->getSuccessor(0);
         llvm::BasicBlock *non_local2 = cond_br->getSuccessor(1);
         llvm::Value *br_cond = cond_br->getCondition();
@@ -572,7 +717,17 @@ std::pair<llvm::Function *, llvm::Function *> extract(
             order2,
             "cocka2_exit_value_" + cloned_start->getNameOrAsOperand());
       }
+
+      if (sw)
+        cocka2_exit_value = switch_term(sw,
+                                        &src_builder,
+                                        cloned_start,
+                                        cloned_term,
+                                        &src_context,
+                                        &rpo);
+
       // Add the branch value in the phi node.
+
       src_exit_phi->addIncoming(cocka2_exit_value, cloned_start);
     }
 
@@ -618,9 +773,20 @@ std::pair<llvm::Function *, llvm::Function *> extract(
 
       llvm::CondBrInst *cond_br = dyn_cast<llvm::CondBrInst>(cloned_term);
       llvm::UncondBrInst *uncond_br = dyn_cast<llvm::UncondBrInst>(cloned_term);
+      llvm::SwitchInst *sw = dyn_cast<llvm::SwitchInst>(cloned_term);
+      llvm::UnreachableInst *unreach = dyn_cast<llvm::UnreachableInst>(cloned_term);
 
+      if (!(cond_br || uncond_br || sw || unreach)) {
+        std::cerr << "MAPPED BLOCK: \n";
+        cloned_start->dump();
+        std::cerr << "Function name: "
+                  << src_blocks[0]->getParent()->getNameOrAsOperand()
+                  << std::endl;
+        std::cerr << "SRC BLOCK name :" << start_block->getNameOrAsOperand()
+                  << std::endl;
+      }
       NIFTY_ASSERT(
-          cond_br || uncond_br,
+          cond_br || uncond_br || sw || unreach,
           "Non-local exit targets must arise from branch instructions!");
       // Unconditional branch -> just the block's reverse post order
       if (uncond_br) {
@@ -654,7 +820,7 @@ std::pair<llvm::Function *, llvm::Function *> extract(
 
       }
       // Conditional branch -> exit_value based on select of the condition
-      else {
+      if(cond_br) {
         llvm::BasicBlock *non_local1 = cond_br->getSuccessor(0);
         llvm::BasicBlock *non_local2 = cond_br->getSuccessor(1);
         llvm::Value *br_cond = cond_br->getCondition();
@@ -686,6 +852,7 @@ std::pair<llvm::Function *, llvm::Function *> extract(
             order2,
             "cocka2_exit_value_" + cloned_start->getNameOrAsOperand());
       }
+      if(sw) cocka2_exit_value = switch_term(sw, &tgt_builder, cloned_start, cloned_term, &tgt_context, &rpo);
       // Add the branch value in the phi node.
       tgt_exit_phi->addIncoming(cocka2_exit_value, cloned_start);
       // phi_blocks.try_emplace(cocka2_exit_value, start_block);
@@ -922,6 +1089,7 @@ llvm::Function *extract(llvm::ArrayRef<llvm::BasicBlock *> blocks,
   NIFTY_ASSERT(&context == &out_module->getContext(),
                "mismatched LLVMContext between input/output modules");
 
+  // TOREMOVE UNCOMMENT
   // Create globals for the input and output values.
   llvm::DenseMap<llvm::Value *, llvm::GlobalVariable *> globals;
   for (auto &values : { live_in, live_out }) {
@@ -971,6 +1139,8 @@ llvm::Function *extract(llvm::ArrayRef<llvm::BasicBlock *> blocks,
       auto [_it, _fresh] = globals.try_emplace(value, global);
     }
   }
+
+  // TOREMOVE
 
   // Create a new function with the extracted blocks.
   llvm::Function *out_function = llvm::Function::Create(

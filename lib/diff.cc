@@ -374,30 +374,16 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
     double duration_src, duration_tgt;
     if (options.gumtree_stats)
       start = clock_now();
-
-    llvm::Function *src_func = extract_node(current, extr_options);
-
-    if (options.gumtree_stats) {
-      end = clock_now();
-      duration_src = compute_duration();
-      diff_stats->extract_node_src_duration.push_back(duration_src);
-
-      start = clock_now();
-    }
-
-    llvm::Function *dst_func = extract_node(match, extr_options);
-
-    if (options.gumtree_stats) {
-      end = clock_now();
-      duration_tgt = compute_duration();
-      diff_stats->extract_node_tgt_duration.push_back(duration_tgt);
-      diff_stats->extract_node_duration.push_back(duration_src + duration_tgt);
-    }
-
+  
     std::pair<llvm::Function *, llvm::Function *> extracted =
         extract_node(current, match, &vmatchings, extr_options);
-    src_func = extracted.first;
-    dst_func = extracted.second;
+    if (options.gumtree_stats){
+      end = clock_now();
+      duration = compute_duration();
+      diff_stats->extract_node_duration.emplace_back(duration);
+    }
+    llvm::Function *src_func = extracted.first;
+    llvm::Function *dst_func = extracted.second;
 
     // Ensure that they were both created.
     NIFTY_ASSERT(src_func, "failed to extract src function");

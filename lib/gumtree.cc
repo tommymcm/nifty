@@ -64,6 +64,21 @@ static uint64_t compute_hash(
       if (block == pred_term->getSuccessor(1))
         h = combine_hash(h, 2);
     }
+    // Hash based on the constant value being switched on
+    // Default case has all the values hashed in increasing order, since it
+    // cannot be equal
+    if (auto *sw = dyn_cast<llvm::SwitchInst>(pred_term)) {
+      std::vector<int64_t> switch_values;
+      bool def_block = block == sw->getDefaultDest();
+
+      for (llvm::SwitchInst::CaseHandle case_handle : sw->cases())
+        if (def_block || case_handle.getCaseSuccessor() == block)
+          switch_values.push_back(case_handle.getCaseValue()->getSExtValue());
+
+      std::sort(switch_values.begin(), switch_values.end());
+      for (int64_t val : switch_values)
+        h = llvm::hash_combine(h, val);
+    }
   }
 
   // Encode CFG information through terminators
@@ -78,10 +93,13 @@ static uint64_t compute_hash(
     // h = combine_hash(h, cache.lookup(cond_br->getCondition()));
     h = llvm::hash_combine(h, 2);
   }
+  if (auto *sw = dyn_cast<llvm::SwitchInst>(term)) {
+    h = llvm::hash_combine(h, 3);
+  }
 
   // Return
   if (auto *ret = dyn_cast<llvm::ReturnInst>(term)) {
-    h = llvm::hash_combine(h, 3);
+    h = llvm::hash_combine(h, 4);
     // h = combine_hash(h, cache.lookup(ret->getReturnValue()));
   }
   // COCKA2 TODO: other terminators
@@ -197,6 +215,14 @@ static uint64_t hash_value(llvm::DenseMap<llvm::Value *, uint64_t> &cache,
     }
 
     // COCKA2 TODO: other memory instructions
+
+    if (auto *sw = dyn_cast<llvm::SwitchInst>(inst)){
+      h = llvm::hash_combine(h, sw->getNumCases());
+      for(auto case_handle : sw->cases())
+        h = llvm::hash_combine(h, case_handle.getCaseValue()->getSExtValue());
+    }
+    // COCKA2 TODO: other terminator instructions
+    
     for (llvm::Value *op : inst->operands())
       h = llvm::hash_combine(h, hash_value(cache, in_progress, op, region));
   } else { // external value
