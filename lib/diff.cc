@@ -1,6 +1,7 @@
 #include <llvm/Analysis/RegionInfo.h>
 
 #include "nifty/assert.hh"
+#include "nifty/checker.hh"
 #include "nifty/constraints.hh"
 #include "nifty/diff.hh"
 #include "nifty/extract.hh"
@@ -32,11 +33,28 @@ static void collect_dirty_src(llvm::SmallVector<GumNode *> &dirty,
       if (node->parent && !node->parent->dirty) {
         dirty.push_back(node->parent);
         node->parent->dirty = true;
+        if (node->parent->match)
+          node->parent->match->dirty = true;
       }
-    } else if (node->label != node->match->label) {
+    } else {
       // matched, but different hash => modified.
-      dirty.push_back(node);
-      node->dirty = true;
+      if (node->label != node->match->label) {
+        dirty.push_back(node);
+        node->dirty = true;
+        node->match->dirty = true;
+      }
+      // matched, but has been moved => modified.
+      // COCKA2 TODO: potentially unmatch
+      if (node->parent && node->parent->match != node->match->parent) {
+        dirty.push_back(node);
+        node->dirty = true;
+        node->match->dirty = true;
+      }
+      if (!node->parent && node->match->parent) {
+        dirty.push_back(node);
+        node->dirty = true;
+        node->match->dirty = true;
+      }
     }
   }
 
@@ -63,10 +81,17 @@ static void collect_dirty_dst(llvm::SmallVector<GumNode *> &dirty,
       dirty.push_back(current->match);
       current->match->dirty = true;
     }
-  } else if (node->label != node->match->label) {
-    node->dirty = true;
-    // Redundant check: the  matched node must be dirty
-    if (!node->match->dirty) {
+  } else {
+    if (node->label != node->match->label) {
+      node->dirty = true;
+      // Redundant check: the  matched node must be dirty
+      if (!node->match->dirty) {
+        node->match->dirty = true;
+        dirty.push_back(node->match);
+      }
+    }
+    // matched, but in different blocks => modified.
+    if (node->parent && node->parent->match != node->match->parent) {
       node->match->dirty = true;
       dirty.push_back(node->match);
     }
@@ -107,11 +132,13 @@ static GumNode *find_lca(GumNode *src_root,
       break; // postorder gives us deepest first
     }
   }
-  if (lca->is_instr) {
-    std::cerr << "---- LCA IS AN INSTRUCTION ----\n";
-    std::cerr << "---- GOING UP THE TREE FOR A BLOCK ----\n";
-    return lca->parent;
+  if (lca->is_instr) lca = lca->parent;
+
+  if (lca->is_block
+      && (pred_size(lca->block) > 1 || succ_size(lca->block) > 1)) {
+    lca = lca->parent;
   }
+
   return lca;
 }
 
@@ -219,14 +246,14 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
 
   // Add constraints
   ConstraintOptions constr_options;
-  if (infer_constraints(src, constr_options))
-    println("---- ASSUMPTIONS INSERTED INTO SRC FUNCTION ----");
-  else
-    println("---- ASSUMPTIONS NOT INSERTED INTO SRC FUNCTION ----");
-  if (infer_constraints(dst, constr_options))
-    println("---- ASSUMPTIONS INSERTED INTO DST FUNCTION ----");
-  else
-    println("---- ASSUMPTIONS NOT INSERTED INTO DST FUNCTION ----");
+  // if (infer_constraints(src, constr_options))
+//     println("---- ASSUMPTIONS INSERTED INTO SRC FUNCTION ----");
+  // else
+    // println("---- ASSUMPTIONS NOT INSERTED INTO SRC FUNCTION ----");
+  // if (infer_constraints(dst, constr_options))
+    // println("---- ASSUMPTIONS INSERTED INTO DST FUNCTION ----");
+  // else
+    // println("---- ASSUMPTIONS NOT INSERTED INTO DST FUNCTION ----");
   // Fetch the region information.
   llvm::RegionInfo *src_regions = regions(src), *dst_regions = regions(dst);
 
@@ -251,7 +278,9 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
   // Collect all dirty nodes.
   if (options.gumtree_stats)
     start = high_resolution_clock::now();
+
   llvm::SmallVector<GumNode *> dirty = collect_dirty(tree.src, tree.dst);
+
   if (options.gumtree_stats) {
     end = high_resolution_clock::now();
     duration = duration_cast<microseconds>(end - start).count() / 1000000.0;
@@ -260,13 +289,21 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
 
   // Output the GumTree, if requested.
   if (options.dump_gumtree) {
-    println("---- SRC TREE (", src->getName(), ") ----");
-    print(tree.src);
+    println("---- SRC CFG (", src->getName(), ") ----");
+    print(tree.src, false);
     println("----");
 
-    println("---- DST TREE (", dst->getName(), ") ----");
-    print(tree.dst);
+    println("---- DST CFG (", dst->getName(), ") ----");
+    print(tree.dst, false);
     println("----");
+
+    // println("---- SRC TREE (", src->getName(), ") ----");
+    // print(tree.src, true);
+    // println("----");
+
+    // println("---- DST TREE (", dst->getName(), ") ----");
+    // print(tree.dst, true);
+    // println("----");
 
     /*
 
@@ -289,6 +326,13 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
   if (options.gumtree_stats)
     start = high_resolution_clock::now();
   GumNode *lca = find_lca(tree.src, dirty);
+
+  
+  Match_Checker checker(&tree, lca);
+  // TOREMOVE To debug the match checker
+  println(std::string("Is the current matching correct? ") + (checker.check_matching() ? "yes" : "no") + "\n");
+
+  // TOREMOVE
 
   if (options.gumtree_stats) {
     end = high_resolution_clock::now();
@@ -333,6 +377,7 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
   // debugln("Subtree size: ", size[lca]);
   // debugln("Dirty subtree size: ", dirty_size[lca]);
   bool lca_whole_function = true;
+  println("CONSIDERING FUNCTION " + src->getNameOrAsOperand() + "\n");
   {
     if (current && current != tree.src
         && !(current->parent == tree.src && tree.src->children.size() == 1)) {
@@ -374,10 +419,10 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
     double duration_src, duration_tgt;
     if (options.gumtree_stats)
       start = clock_now();
-  
+
     std::pair<llvm::Function *, llvm::Function *> extracted =
         extract_node(current, match, &vmatchings, extr_options);
-    if (options.gumtree_stats){
+    if (options.gumtree_stats) {
       end = clock_now();
       duration = compute_duration();
       diff_stats->extract_node_duration.emplace_back(duration);

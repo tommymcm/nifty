@@ -6,6 +6,8 @@
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instruction.h>
 
+#include "rapidjson/document.h"
+
 #include "nifty/diff.hh"
 #include "nifty/perf.hh"
 namespace nifty {
@@ -52,6 +54,11 @@ struct GumNode {
   /** Fetch a postorder traversal of the node */
   llvm::SmallVector<GumNode *> postorder();
 
+  int get_type();
+  llvm::Value *get_value();
+  /** Do GumNodes match to each other */
+  static bool nodes_match(GumNode *src, GumNode *tgt);
+
   friend llvm::raw_ostream &operator<<(llvm::raw_ostream &, GumNode *);
 };
 
@@ -61,10 +68,10 @@ using GumMatches = typename llvm::DenseMap<GumNode *, GumNode *>;
 struct GumTree {
   /** Tree roots */
   GumNode *src, *dst;
-  /** Matched nodes */
+  /** Matched nodes and the respective values */
   GumMatches matches;
 
-  /** Stable container for GumNode's */
+  /** Stable container for GumNodes */
   std::list<GumNode> *gumnodes;
 
   // LCA search space, mapping the height of the tree to the dirty nodes that

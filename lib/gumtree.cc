@@ -188,6 +188,10 @@ static uint64_t hash_value(llvm::DenseMap<llvm::Value *, uint64_t> &cache,
   // Handle constants
   if (auto *constant = dyn_cast<llvm::Constant>(value)) {
     h = hash_constant(constant);
+    if (auto *poison = dyn_cast<llvm::PoisonValue>(constant))
+      h = llvm::hash_combine(h, llvm::StringRef("poison"));
+    if (auto *undef = dyn_cast<llvm::UndefValue>(constant))
+      h = llvm::hash_combine(h, llvm::StringRef("undef"));
 
   } else if (auto *arg = dyn_cast<llvm::Argument>(value)) {
     h = llvm::hash_combine(llvm::StringRef("arg"), arg->getArgNo());
@@ -216,13 +220,13 @@ static uint64_t hash_value(llvm::DenseMap<llvm::Value *, uint64_t> &cache,
 
     // COCKA2 TODO: other memory instructions
 
-    if (auto *sw = dyn_cast<llvm::SwitchInst>(inst)){
+    if (auto *sw = dyn_cast<llvm::SwitchInst>(inst)) {
       h = llvm::hash_combine(h, sw->getNumCases());
-      for(auto case_handle : sw->cases())
+      for (auto case_handle : sw->cases())
         h = llvm::hash_combine(h, case_handle.getCaseValue()->getSExtValue());
     }
     // COCKA2 TODO: other terminator instructions
-    
+
     for (llvm::Value *op : inst->operands())
       h = llvm::hash_combine(h, hash_value(cache, in_progress, op, region));
   } else { // external value
@@ -300,6 +304,35 @@ llvm::SmallVector<GumNode *> GumNode::postorder() {
   return result;
 }
 
+//@brief Value >= indicates the type, -1 indicates no type
+int GumNode::get_type() {
+  if (is_region)
+    return 0;
+  if (is_block)
+    return 1;
+  if (is_instr)
+    return 2;
+  // No type indicates a tree construction bug
+  return -1;
+}
+
+llvm::Value *GumNode::get_value() {
+  if (this->get_type() == 1) {
+    NIFTY_ASSERT(this->block,
+                 "BasicBlock GumNode does not have the block field defined\n");
+    return this->block;
+  }
+  if (this->get_type() == 2) {
+    NIFTY_ASSERT(this->instr,
+                 "Instruction GumNode does not have the instr field defined\n");
+    return this->instr;
+  }
+  return nullptr;
+}
+static bool nodes_match(GumNode *src, GumNode *tgt) {
+  return src && tgt && src->match == tgt && tgt->match == src;
+}
+
 static llvm::raw_ostream &node_name(llvm::raw_ostream &os, GumNode *node) {
   // Is this a leaf (no children = plain BB) or an internal this (region)?
   os << (node->instr ? "Instruction" : node->region ? "Region" : "Block");
@@ -330,11 +363,12 @@ static llvm::raw_ostream &print(llvm::raw_ostream &os,
   node_name(os, node);
 
   // Label summary
-  os << " hash=" << llvm::format_hex(uint64_t(node->label), 10);
+  // os << " hash=" << llvm::format_hex(uint64_t(node->label), 10);
 
   // Structural
-  os << " height=" << node->height;
-  os << " subhash=" << llvm::format_hex(node->subtree_hash, 10);
+
+  // os << " height=" << node->height;
+  // os << " subhash=" << llvm::format_hex(node->subtree_hash, 10);
 
   // Match status
   if (node->match) {
@@ -350,8 +384,9 @@ static llvm::raw_ostream &print(llvm::raw_ostream &os,
   os << "\n";
 
   // Recurse into children
-  for (GumNode *child : node->children)
+  for (GumNode *child : node->children) {
     print(os, child, indent + 1);
+  }
 
   return os;
 }
@@ -490,9 +525,10 @@ static void match_subtree(GumNode *src, GumNode *dst, GumMatches &matches) {
   NIFTY_ASSERT(src->subtree_hash == dst->subtree_hash,
                "Mismatched subtree hash!");
 
-  // Record the match.
+  // Record gumnode and value matches.
   matches[src] = dst;
   matches[dst] = src;
+
   // Record the match in the nodes.
   NIFTY_ASSERT(!dst->match, "Change of matching in match_subtree\n");
   dst->match = src;
