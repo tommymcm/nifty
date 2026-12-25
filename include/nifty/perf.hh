@@ -17,7 +17,7 @@ struct FuncInfo {
 
   unsigned global_var = 0, global_var_write = 0, global_var_read = 0, call = 0,
            load = 0, store = 0, alloca = 0, gep = 0, unary = 0, binary = 0,
-           bitwise_logic = 0, uncond_br = 0, cond_br = 0, ret = 0;
+           bitwise_logic = 0, uncond_br = 0, cond_br = 0, sw = 0, ret = 0;
 
   // Default constructor
   FuncInfo() {}
@@ -29,7 +29,8 @@ struct FuncInfo {
     this->name = fn->getName().data();
     for (llvm::BasicBlock &block : *fn) {
       for (llvm::Instruction &instr : block) {
-        if (llvm::CallInst::classof(&instr)) this->call++;
+        if (llvm::CallInst::classof(&instr))
+          this->call++;
         if (llvm::LoadInst::classof(&instr)) {
           this->load++;
           llvm::LoadInst *load_instr = llvm::dyn_cast<llvm::LoadInst>(&instr);
@@ -49,19 +50,30 @@ struct FuncInfo {
             this->global_var_write++;
         }
 
-        if (llvm::AllocaInst::classof(&instr)) this->alloca++;
-        if (llvm::GetElementPtrInst::classof(&instr)) this->gep++;
-        if (instr.isUnaryOp()) this->unary++;
-        if (instr.isBinaryOp()) this->binary++;
-        if (instr.isBitwiseLogicOp()) this->bitwise_logic++;
-        if (llvm::UncondBrInst::classof(&instr)) this->uncond_br++;
-        if (llvm::CondBrInst::classof(&instr)) this->cond_br++;
-        if (llvm::ReturnInst::classof(&instr)) this->ret++;
+        if (llvm::AllocaInst::classof(&instr))
+          this->alloca++;
+        if (llvm::GetElementPtrInst::classof(&instr))
+          this->gep++;
+        if (instr.isUnaryOp())
+          this->unary++;
+        if (instr.isBinaryOp())
+          this->binary++;
+        if (instr.isBitwiseLogicOp())
+          this->bitwise_logic++;
+        if (llvm::UncondBrInst::classof(&instr))
+          this->uncond_br++;
+        if (llvm::CondBrInst::classof(&instr))
+          this->cond_br++;
+        if (llvm::SwitchInst::classof(&instr))
+          this->sw++;
+        if (llvm::ReturnInst::classof(&instr))
+          this->ret++;
 
         auto op_iterator = instr.operands();
         for (llvm::Use &use : op_iterator) {
           llvm::Value *op = use.get();
-          if (llvm::isa<llvm::GlobalVariable>(op)) this->global_var++;
+          if (llvm::isa<llvm::GlobalVariable>(op))
+            this->global_var++;
         }
       }
     }
@@ -121,17 +133,17 @@ struct PerfStats {
   // LCA stats
   unsigned path_length = 0;
 
-  // Whether the source and target functions are isomorphic
-  bool isomorphic = false;
-
   // Whether the full function was validated
   bool full_func = false;
   double full_func_duration = -1.0;
   STATUS full_func_result = STATUS::NOT_VERIFIED;
+  STATUS final_result = STATUS::NOT_VERIFIED;
 
   // Verification results
   unsigned gum_failed = 0, gum_unsound = 0, gum_correct = 0, gum_error = 0,
            gum_type_checker = 0;
+  std::vector<std::string> gum_errs;
+  std::string full_func_errs;
 
   // EXEC STATS
 
@@ -139,16 +151,12 @@ struct PerfStats {
 
   double verify_duration_total = 0.0;
 
-  void gum_tree_stats();
-  void time_stats();
-  void fn_stats(const FuncInfo *fn_info);
-  void verify_stats(const FuncInfo *src_info, const FuncInfo *tgt_info,
-                    signed index);
-  // TO PRINT STATUS
-  std::string status_to_string(STATUS status);
+  std::string perf_status_to_string(STATUS status);
 
   PerfStats(std::ostream &out, llvm::Function *src_fn, llvm::Function *tgt_fn)
-      : out(out), src_info(src_fn), tgt_info(tgt_fn) {
+    : out(out),
+      src_info(src_fn),
+      tgt_info(tgt_fn) {
     FuncInfo add_src(src_fn), add_tgt(tgt_fn);
     this->src_info = add_src;
     this->tgt_info = add_tgt;
