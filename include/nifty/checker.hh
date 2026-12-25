@@ -3,6 +3,7 @@
 
 #include "nifty/gumtree.hh"
 #include <cstdlib>
+#include <llvm/IR/Instructions.h>
 
 /*
     Matching checker
@@ -16,7 +17,7 @@ namespace nifty {
 struct Match_Checker {
   GumTree *tree;
   GumNode *lca;
-  llvm::DenseMap<llvm::Value *, llvm::Value *> value_matches;
+  llvm::DenseMap<llvm::StringRef, llvm::StringRef> local_matches;
 
   Match_Checker(GumTree *tree, GumNode *lca);
 
@@ -30,6 +31,8 @@ struct Match_Checker {
   bool check_matching();
   bool check_node(GumNode *node);
   bool check_instr(GumNode *instr);
+  bool check_phi(llvm::Instruction *src_instr, llvm::Instruction *tgt_instr);
+  bool check_switch(llvm::Instruction *src_instr, llvm::Instruction *tgt_instr);
 };
 } // namespace nifty
 #endif
