@@ -62,9 +62,9 @@ void Match_Checker::match_local_values(GumNode *node) {
       "GumNode passed to Match_Checker::match_local_values does not have a valid type\n");
   // Map matches if it block or an instruction
   if (e_type >= 1 && !node->get_value()->getType()->isVoidTy()) {
-    if (!node->match)
+    if (!node->match || node->match->get_value()->getType()->isVoidTy())
       this->add_local_unmatched(node->get_value());
-    else
+    else 
       this->add_local_matching(node->get_value(), node->match->get_value());
   }
   // Recurse on children
