@@ -9,9 +9,6 @@
 /*
     Matching checker
     Such a procedure allows one to portfolio different matching strategies.
-
-
-
 */
 namespace nifty {
 
@@ -30,9 +27,10 @@ struct Match_Checker {
   */
   void match_values();
   void match_local_values(GumNode *node);
-  void add_local_naming(llvm::Value *val);
+  void rematch_values(llvm::StringMap<std::string> &new_local_matches);
   void add_local_matching(llvm::Value *src, llvm::Value *tgt);
   void add_local_unmatched(llvm::Value *src);
+  void add_local_naming(llvm::Value *val);
   bool check_matching();
   bool check_node(GumNode *node);
   bool check_instr(GumNode *instr);

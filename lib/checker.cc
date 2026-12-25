@@ -64,13 +64,17 @@ void Match_Checker::match_local_values(GumNode *node) {
   if (e_type >= 1 && !node->get_value()->getType()->isVoidTy()) {
     if (!node->match || node->match->get_value()->getType()->isVoidTy())
       this->add_local_unmatched(node->get_value());
-    else 
+    else
       this->add_local_matching(node->get_value(), node->match->get_value());
   }
   // Recurse on children
   for (size_t i = 0; i < node->children.size(); i++)
     this->match_local_values(node->children[i]);
   return;
+}
+
+void Match_Checker::rematch_values(llvm::StringMap<std::string> &new_matches) {
+  this->local_matches = new_matches;
 }
 
 void Match_Checker::add_local_naming(llvm::Value *val) {
@@ -121,8 +125,11 @@ void Match_Checker::add_local_unmatched(llvm::Value *src_val) {
 }
 
 bool Match_Checker::check_matching() {
-  this->match_values();
-  return check_node(tree->src);
+  if (!this->local_matches.size())
+    this->match_values();
+  else
+
+    return check_node(tree->src);
 }
 
 bool Match_Checker::check_node(GumNode *node) {
