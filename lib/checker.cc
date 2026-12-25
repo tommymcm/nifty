@@ -44,7 +44,6 @@ void Match_Checker::match_values() {
   for (size_t i = 0; i < src_fun->arg_size(); i++) {
     llvm::Argument *src_arg = src_fun->getArg(i), *tgt_arg = tgt_fun->getArg(i);
     this->local_matches[src_arg->getName()] = tgt_arg->getName();
-    // this->value_matches[src_arg] = tgt_arg;
   }
   // With arguments mapped, only local variables and basic blocks are left
 
