@@ -357,6 +357,10 @@ bool Match_Checker::check_phi(llvm::Instruction *src_instr,
     rev_bb_map.emplace_back(i, src_bb_name);
   }
 
+  // Record the names of the phi nodes themselves
+  std::string src_orig_name = src_phi->getNameOrAsOperand();
+  std::string tgt_name = tgt_phi->getNameOrAsOperand();
+
   // Mapping all values
   for (size_t i = 0; i < value_map.size(); i++) {
     auto [idx, tgt_name] = value_map[i];
@@ -370,8 +374,6 @@ bool Match_Checker::check_phi(llvm::Instruction *src_instr,
   }
 
   // Mapping the value itself
-  std::string src_orig_name = src_phi->getNameOrAsOperand();
-  std::string tgt_name = tgt_phi->getNameOrAsOperand();
   src_phi->setName(tgt_name);
 
   // Check syntactically equal
