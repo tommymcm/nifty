@@ -65,10 +65,9 @@ void Match_Checker::match_local_values(GumNode *node) {
     if (!node->match)
       this->local_matches[node->get_value()->getName()] =
           llvm::StringRef("<unmatched>");
-
-    // this->value_matches[node->get_value()] = node->match->get_value();
-    this->local_matches[node->get_value()->getName()] =
-        node->match->get_value()->getName();
+    else
+      this->local_matches[node->get_value()->getName()] =
+          node->match->get_value()->getName();
   }
   // Recurse on children
   for (size_t i = 0; i < node->children.size(); i++)
