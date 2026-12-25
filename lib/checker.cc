@@ -3,6 +3,7 @@
 #include "nifty/gumtree.hh"
 
 #include <cstdlib>
+#include <llvm/ADT/StringRef.h>
 #include <llvm/Analysis/RegionInfo.h>
 #include <llvm/IR/Instruction.h>
 #include <llvm/Transforms/Utils/ValueMapper.h>
@@ -43,7 +44,7 @@ void Match_Checker::match_values() {
 
   for (size_t i = 0; i < src_fun->arg_size(); i++) {
     llvm::Argument *src_arg = src_fun->getArg(i), *tgt_arg = tgt_fun->getArg(i);
-    this->local_matches[src_arg->getName()] = tgt_arg->getName();
+    this->add_local_matching(src_arg, tgt_arg);
   }
   // With arguments mapped, only local variables and basic blocks are left
 
@@ -60,17 +61,62 @@ void Match_Checker::match_local_values(GumNode *node) {
       e_type != -1,
       "GumNode passed to Match_Checker::match_local_values does not have a valid type\n");
   // Map matches if it block or an instruction
-  if (e_type >= 1) {
+  if (e_type >= 1 && !node->get_value()->getType()->isVoidTy()) {
     if (!node->match)
-      this->local_matches[node->get_value()->getName()] =
-          llvm::StringRef("<unmatched>");
+      this->add_local_unmatched(node->get_value());
     else
-      this->local_matches[node->get_value()->getName()] =
-          node->match->get_value()->getName();
+      this->add_local_matching(node->get_value(), node->match->get_value());
   }
   // Recurse on children
   for (size_t i = 0; i < node->children.size(); i++)
     this->match_local_values(node->children[i]);
+  return;
+}
+
+void Match_Checker::add_local_naming(llvm::Value *val) {
+  NIFTY_ASSERT(val,
+               std::string("val passed in ") + __FUNCTION__ + " is NULL\n");
+  if (val->getType()->isVoidTy())
+    return;
+  // If it has already been mapped before
+  // Incorrect if the input code has variables with the same suffix
+  if (llvm::StringRef(val->getNameOrAsOperand()).ends_with("__cocka2.tmp"))
+    return;
+  std::string new_name = std::to_string(this->counter++) + "__cocka2.tmp";
+  val->setName(new_name);
+}
+void Match_Checker::add_local_matching(llvm::Value *src_val,
+                                       llvm::Value *tgt_val) {
+  NIFTY_ASSERT(src_val,
+               std::string("src_val passed to ") + __FUNCTION__ + " is NULL\n");
+  NIFTY_ASSERT(tgt_val,
+               std::string("tgt_val passed to ") + __FUNCTION__ + " is NULL\n");
+  NIFTY_ASSERT(
+      !src_val->getType()->isVoidTy(),
+      std::string("src_val passed to ") + __FUNCTION__ + "is of void type\n");
+
+  this->add_local_naming(src_val);
+  this->add_local_naming(tgt_val);
+  // Check if the target value already has a name assigned
+  if (llvm::StringRef(tgt_val->getNameOrAsOperand()).ends_with("__cocka2.tmp"))
+    this->local_matches[src_val->getNameOrAsOperand()] =
+        tgt_val->getNameOrAsOperand();
+  else {
+    std::string new_tgt_name =
+        std::to_string(this->counter++) + "__tgt.cocka2.tmp";
+    tgt_val->setName(new_tgt_name);
+    this->local_matches[src_val->getNameOrAsOperand()] = new_tgt_name;
+  }
+}
+
+void Match_Checker::add_local_unmatched(llvm::Value *src_val) {
+  NIFTY_ASSERT(src_val,
+               std::string("src_val passed to ") + __FUNCTION__ + " is NULL\n");
+  NIFTY_ASSERT(
+      !src_val->getType()->isVoidTy(),
+      std::string("src_val passed to ") + __FUNCTION__ + "is of void type\n");
+  this->add_local_naming(src_val);
+  this->local_matches[src_val->getNameOrAsOperand()] = "<unmatched>";
   return;
 }
 
@@ -152,7 +198,7 @@ bool Match_Checker::check_instr(GumNode *instr) {
   if (auto *src_sw = llvm::dyn_cast<llvm::SwitchInst>(src_instr))
     return check_switch(src_instr, tgt_instr);
 
-  llvm::SmallVector<std::pair<size_t, llvm::StringRef>> map, rev_map;
+  llvm::SmallVector<std::pair<size_t, std::string>> map, rev_map;
   for (size_t i = 0; i < src_instr->getNumOperands(); i++) {
     llvm::Value *src_op = src_instr->getOperand(i);
     // Global values and function declarations always need to have the same
@@ -161,7 +207,7 @@ bool Match_Checker::check_instr(GumNode *instr) {
     // and target
     if (auto *src_gv = llvm::dyn_cast<llvm::GlobalVariable>(src_op)) {
       llvm::GlobalVariable *tgt_gv =
-          tgt_module->getGlobalVariable(src_gv->getName(), true);
+          tgt_module->getGlobalVariable(src_gv->getNameOrAsOperand(), true);
       // Some changes in declarations are refined only in one direction
       // E.g. 8 -> 16 ok, but not 16 -> 8
       if (tgt_gv) {
@@ -178,7 +224,8 @@ bool Match_Checker::check_instr(GumNode *instr) {
     // Function call, the signature only needs to be checked if it is a
     // declaration. Otherwise, Cocka2 runs a validation check on the function.
     if (auto *src_gf = llvm::dyn_cast<llvm::Function>(src_op)) {
-      llvm::Function *tgt_gf = tgt_module->getFunction(src_gf->getName());
+      llvm::Function *tgt_gf =
+          tgt_module->getFunction(src_gf->getNameOrAsOperand());
       if (!tgt_gf)
         return false;
       size_t num_decls = src_gf->isDeclaration() + tgt_gf->isDeclaration();
@@ -196,30 +243,30 @@ bool Match_Checker::check_instr(GumNode *instr) {
 
     // Local variable
     if (auto *src_iv = llvm::dyn_cast<llvm::Instruction>(src_op)) {
-      llvm::StringRef src_name = src_iv->getName();
+      std::string src_name = src_iv->getNameOrAsOperand();
       if (!this->local_matches.count(src_name))
         return false;
-      llvm::StringRef tgt_name = this->local_matches.lookup(src_name);
+      std::string tgt_name = this->local_matches.lookup(src_name);
       map.emplace_back(i, tgt_name);
       rev_map.emplace_back(i, src_name);
     }
 
     // Function call argument
     if (auto *src_arg = llvm::dyn_cast<llvm::Argument>(src_op)) {
-      llvm::StringRef src_name = src_arg->getName();
+      std::string src_name = src_arg->getNameOrAsOperand();
       if (!this->local_matches.count(src_name))
         return false;
-      llvm::StringRef tgt_name = this->local_matches.lookup(src_name);
+      std::string tgt_name = this->local_matches.lookup(src_name);
       map.emplace_back(i, tgt_name);
       rev_map.emplace_back(i, src_name);
     }
 
     // Basic Block
     if (auto *src_bb = llvm::dyn_cast<llvm::BasicBlock>(src_op)) {
-      llvm::StringRef src_name = src_bb->getName();
+      std::string src_name = src_bb->getNameOrAsOperand();
       if (!this->local_matches.count(src_name))
         return false;
-      llvm::StringRef tgt_name = this->local_matches.lookup(src_name);
+      std::string tgt_name = this->local_matches.lookup(src_name);
       map.emplace_back(i, tgt_name);
       rev_map.emplace_back(i, src_name);
     }
@@ -231,9 +278,9 @@ bool Match_Checker::check_instr(GumNode *instr) {
     src_instr->getOperand(idx)->setName(tgt_name);
   }
   // Mapping the value itself
-  llvm::StringRef src_orig_name = src_instr->getName();
+  std::string src_orig_name = src_instr->getNameOrAsOperand();
   if (!src_instr->getType()->isVoidTy()) {
-    llvm::StringRef tgt_name = tgt_instr->getName();
+    std::string tgt_name = tgt_instr->getNameOrAsOperand();
     src_instr->setName(tgt_name);
   }
 
@@ -274,7 +321,7 @@ bool Match_Checker::check_phi(llvm::Instruction *src_instr,
       || src_phi->getNumIncomingValues() != tgt_phi->getNumIncomingValues())
     return false;
 
-  llvm::SmallVector<std::pair<size_t, llvm::StringRef>> value_map, bb_map,
+  llvm::SmallVector<std::pair<size_t, std::string>> value_map, bb_map,
       rev_value_map, rev_bb_map;
   // Going through all phi tuples
   for (size_t i = 0; i < src_phi->getNumIncomingValues(); i++) {
@@ -283,29 +330,29 @@ bool Match_Checker::check_phi(llvm::Instruction *src_instr,
 
     // Local variable
     if (auto *src_iv = llvm::dyn_cast<llvm::Instruction>(src_val)) {
-      llvm::StringRef src_name = src_iv->getName();
+      std::string src_name = src_iv->getNameOrAsOperand();
       if (!this->local_matches.count(src_name))
         return false;
-      llvm::StringRef tgt_name = this->local_matches.lookup(src_name);
+      std::string tgt_name = this->local_matches.lookup(src_name);
       value_map.emplace_back(i, tgt_name);
       rev_value_map.emplace_back(i, src_name);
     }
 
     // Function call argument
     if (auto *src_arg = llvm::dyn_cast<llvm::Argument>(src_val)) {
-      llvm::StringRef src_name = src_arg->getName();
+      std::string src_name = src_arg->getNameOrAsOperand();
       if (!this->local_matches.count(src_name))
         return false;
-      llvm::StringRef tgt_name = this->local_matches.lookup(src_name);
+      std::string tgt_name = this->local_matches.lookup(src_name);
       value_map.emplace_back(i, tgt_name);
       rev_value_map.emplace_back(i, src_name);
     }
 
     // Unlike the value, basic block must always be renamed
-    llvm::StringRef src_bb_name = src_bb->getName();
+    std::string src_bb_name = src_bb->getNameOrAsOperand();
     if (!this->local_matches.count(src_bb_name))
       return false;
-    llvm::StringRef tgt_bb_name = this->local_matches.lookup(src_bb_name);
+    std::string tgt_bb_name = this->local_matches.lookup(src_bb_name);
     bb_map.emplace_back(i, tgt_bb_name);
     rev_bb_map.emplace_back(i, src_bb_name);
   }
@@ -321,6 +368,11 @@ bool Match_Checker::check_phi(llvm::Instruction *src_instr,
     auto [idx, tgt_name] = bb_map[i];
     src_phi->getIncomingBlock(idx)->setName(tgt_name);
   }
+
+  // Mapping the value itself
+  std::string src_orig_name = src_phi->getNameOrAsOperand();
+  std::string tgt_name = tgt_phi->getNameOrAsOperand();
+  src_phi->setName(tgt_name);
 
   // Check syntactically equal
   std::string src_phi_str, tgt_phi_str;
@@ -342,6 +394,9 @@ bool Match_Checker::check_phi(llvm::Instruction *src_instr,
     src_phi->getIncomingBlock(idx)->setName(src_name);
   }
 
+  // Rename the instruction itself to original value
+  src_phi->setName(src_orig_name);
+
   return true;
 }
 
@@ -360,25 +415,25 @@ bool Match_Checker::check_switch(llvm::Instruction *src_instr,
   if (!tgt_sw || src_sw->getNumCases() != tgt_sw->getNumCases())
     return false;
 
-  llvm::SmallVector<llvm::StringRef> bb_map, rev_bb_map;
+  llvm::SmallVector<std::string> bb_map, rev_bb_map;
 
   // Non-default basic blocks
   for (auto &Case : src_sw->cases()) {
-    llvm::StringRef src_bb_name = Case.getCaseSuccessor()->getName();
+    std::string src_bb_name = Case.getCaseSuccessor()->getNameOrAsOperand();
     if (!this->local_matches.count(src_bb_name))
       return false;
-    llvm::StringRef tgt_bb_name = this->local_matches.lookup(src_bb_name);
+    std::string tgt_bb_name = this->local_matches.lookup(src_bb_name);
     bb_map.push_back(tgt_bb_name);
     rev_bb_map.push_back(src_bb_name);
   }
 
   // Condition variable
-  llvm::StringRef src_cond_name, tgt_cond_name;
+  std::string src_cond_name, tgt_cond_name;
   llvm::Value *src_cond = src_sw->getCondition();
 
   // Local variable
   if (auto *src_iv = llvm::dyn_cast<llvm::Instruction>(src_cond)) {
-    src_cond_name = src_iv->getName();
+    src_cond_name = src_iv->getNameOrAsOperand();
     if (!this->local_matches.count(src_cond_name))
       return false;
     tgt_cond_name = this->local_matches.lookup(src_cond_name);
@@ -387,7 +442,7 @@ bool Match_Checker::check_switch(llvm::Instruction *src_instr,
 
   // Function call argument
   if (auto *src_arg = llvm::dyn_cast<llvm::Argument>(src_cond)) {
-    src_cond_name = src_arg->getName();
+    src_cond_name = src_arg->getNameOrAsOperand();
     if (!this->local_matches.count(src_cond_name))
       return false;
     tgt_cond_name = this->local_matches.lookup(src_cond_name);
@@ -395,16 +450,16 @@ bool Match_Checker::check_switch(llvm::Instruction *src_instr,
   }
 
   // Default BB
-  llvm::StringRef src_def_name = src_sw->getDefaultDest()->getName();
+  std::string src_def_name = src_sw->getDefaultDest()->getNameOrAsOperand();
   if (!this->local_matches.count(src_def_name))
     return false;
-  llvm::StringRef tgt_def_name = this->local_matches.lookup(src_def_name);
+  std::string tgt_def_name = this->local_matches.lookup(src_def_name);
 
   // Map all non-default BBs
   for (size_t i = 0; i < bb_map.size(); i++) {
     auto &Case = *(src_sw->case_begin() + i);
     llvm::BasicBlock *src_bb = Case.getCaseSuccessor();
-    llvm::StringRef tgt_bb_name = bb_map[i];
+    std::string tgt_bb_name = bb_map[i];
     src_bb->setName(tgt_bb_name);
   }
 
@@ -425,7 +480,7 @@ bool Match_Checker::check_switch(llvm::Instruction *src_instr,
 
   // Revmap non-default BBs
   for (size_t i = 0; i < rev_bb_map.size(); i++) {
-    llvm::StringRef src_bb_name = rev_bb_map[i];
+    std::string src_bb_name = rev_bb_map[i];
     auto &Case = *(src_sw->case_begin() + i);
     Case.getCaseSuccessor()->setName(src_bb_name);
   }
