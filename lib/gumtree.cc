@@ -327,6 +327,7 @@ llvm::Value *GumNode::get_value() {
                  "Instruction GumNode does not have the instr field defined\n");
     return this->instr;
   }
+  NIFTY_ASSERT(false, "GumNode::get_value called on a GumNode which is not a basic block or an instruction!");
   return nullptr;
 }
 static bool nodes_match(GumNode *src, GumNode *tgt) {
