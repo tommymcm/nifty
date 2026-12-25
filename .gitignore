@@ -48,6 +48,7 @@ build-*/
 install/
 Install/
 install-*/
+install_*/
 
 # CMake generated files
 CMakeFiles/
