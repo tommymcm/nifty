@@ -338,7 +338,7 @@ bool Match_Checker::check_phi(llvm::Instruction *src_instr,
 
   // Remapping all basic blocks
   for (size_t i = 0; i < rev_bb_map.size(); i++) {
-    auto [idx, src_name] = bb_map[i];
+    auto [idx, src_name] = rev_bb_map[i];
     src_phi->getIncomingBlock(idx)->setName(src_name);
   }
 
@@ -378,19 +378,19 @@ bool Match_Checker::check_switch(llvm::Instruction *src_instr,
 
   // Local variable
   if (auto *src_iv = llvm::dyn_cast<llvm::Instruction>(src_cond)) {
-    llvm::StringRef src_cond_name = src_iv->getName();
+    src_cond_name = src_iv->getName();
     if (!this->local_matches.count(src_cond_name))
       return false;
-    llvm::StringRef tgt_cond_name = this->local_matches.lookup(src_cond_name);
+    tgt_cond_name = this->local_matches.lookup(src_cond_name);
     src_iv->setName(tgt_cond_name);
   }
 
   // Function call argument
   if (auto *src_arg = llvm::dyn_cast<llvm::Argument>(src_cond)) {
-    llvm::StringRef src_cond_name = src_arg->getName();
+    src_cond_name = src_arg->getName();
     if (!this->local_matches.count(src_cond_name))
       return false;
-    llvm::StringRef tgt_cond_name = this->local_matches.lookup(src_cond_name);
+    tgt_cond_name = this->local_matches.lookup(src_cond_name);
     src_arg->setName(tgt_cond_name);
   }
 
