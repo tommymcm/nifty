@@ -12,6 +12,9 @@ message(STATUS "Using LLVMConfig.cmake in: ${LLVM_DIR}")
 
 include(AddLLVM)
 
+find_package(CURL REQUIRED)
+message(STATUS "Found CURL ${CURL_VERSION}")
+
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
 

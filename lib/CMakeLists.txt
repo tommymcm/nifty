@@ -20,6 +20,8 @@ target_include_directories(nifty_core PUBLIC
   /tank/llatifova/programs/rapidjson/include  
 )
 
+target_link_libraries(nifty_core PUBLIC CURL::libcurl)
+
 install(TARGETS nifty_core
   EXPORT NiftyTargets
   ARCHIVE DESTINATION lib
