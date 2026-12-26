@@ -1060,28 +1060,4 @@ GumTree::GumTree(llvm::Function *src,
                                   + diff_stats->bottom_up_duration
                                   + diff_stats->refine_top_down_duration;
 }
-void GumTree::compute_lca_map(llvm::SmallVector<GumNode *> dirty,
-                              DiffStats *diff_stats) {
-  for (auto *curr : dirty) {
-    // GumNode cannot be verified if it is unmatched
-    if (!curr->match)
-      curr = curr->parent;
-    while (curr) {
-      unsigned height = curr->height + 1;
-      if (!lca_map.contains(height)) {
-        lca_map[height] = llvm::DenseSet<GumNode *>();
-        lca_map_count[height] = 0;
-      }
-      if (!lca_map[height].contains(curr))
-        lca_map[height].insert(curr);
-
-      lca_map_count[height] = lca_map[height].size();
-
-      curr = curr->parent;
-      height++;
-    }
-  }
-  // Copy the results to DiffStats class
-  diff_stats->lca_map_count = lca_map_count;
-}
 } // namespace nifty

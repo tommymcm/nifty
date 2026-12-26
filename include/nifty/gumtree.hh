@@ -74,11 +74,6 @@ struct GumTree {
   /** Stable container for GumNodes */
   std::list<GumNode> *gumnodes;
 
-  // LCA search space, mapping the height of the tree to the dirty nodes that
-  // will provide the full verification coverage
-  // COCKA2 TODO
-  llvm::MapVector<unsigned, llvm::DenseSet<GumNode *>> lca_map = {};
-  llvm::MapVector<unsigned, unsigned> lca_map_count = {};
 
   /** Construct a GumTree by diff'ing the two functions */
 
@@ -91,8 +86,6 @@ struct GumTree {
           DiffStats *diff_stats = new DiffStats(),
           std::list<GumNode> *gumnodes = {});
 
-  void compute_lca_map(llvm::SmallVector<GumNode *> dirty,
-                       DiffStats *diff_stats);
 };
 void get_instruction_gumnodes(llvm::DenseSet<GumNode *> *nodes, GumNode *node);
 

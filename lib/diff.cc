@@ -332,7 +332,7 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
   Match_Checker checker(&tree, lca);
   bool is_matching_correct = checker.check_matching();
   println(std::string("Is the current matching correct? ") + (is_matching_correct ? "yes" : "no") + "\n");
-  
+
   if(is_matching_correct){
     Match_Refiner refiner(&tree, lca, checker.local_matches);
     refiner.call_llm();
@@ -345,7 +345,6 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
     duration = duration_cast<microseconds>(end - start).count() / 1000000.0;
     diff_stats->find_lca_duration = duration;
 
-    tree.compute_lca_map(dirty, diff_stats);
   }
   // Computing subtree/dirty subtree sizes for threshold computations
 
