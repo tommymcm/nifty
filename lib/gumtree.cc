@@ -327,7 +327,9 @@ llvm::Value *GumNode::get_value() {
                  "Instruction GumNode does not have the instr field defined\n");
     return this->instr;
   }
-  NIFTY_ASSERT(false, "GumNode::get_value called on a GumNode which is not a basic block or an instruction!");
+  NIFTY_ASSERT(
+      false,
+      "GumNode::get_value called on a GumNode which is not a basic block or an instruction!");
   return nullptr;
 }
 static bool nodes_match(GumNode *src, GumNode *tgt) {
@@ -1059,5 +1061,14 @@ GumTree::GumTree(llvm::Function *src,
   diff_stats->gum_tree_duration = diff_stats->top_down_duration
                                   + diff_stats->bottom_up_duration
                                   + diff_stats->refine_top_down_duration;
+}
+
+// Copy constructor
+GumTree::GumTree(GumTree *tree) {
+  src = tree->src;
+  dst = tree->dst;
+  matches = tree->matches;
+  is_clean = tree->is_clean;
+  gumnodes = tree->gumnodes;
 }
 } // namespace nifty

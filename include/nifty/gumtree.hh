@@ -70,13 +70,13 @@ struct GumTree {
   GumNode *src, *dst;
   /** Matched nodes and the respective values */
   GumMatches matches;
+  /** Whether GumNodes are clean or dirty */
+  llvm::DenseMap<GumNode *, bool> is_clean;
 
   /** Stable container for GumNodes */
   std::list<GumNode> *gumnodes;
 
-
   /** Construct a GumTree by diff'ing the two functions */
-
   GumTree(llvm::Function *src,
           llvm::Function *dst,
           llvm::RegionInfo *src_regions,
@@ -85,7 +85,8 @@ struct GumTree {
           double match_threshold = 0.5,
           DiffStats *diff_stats = new DiffStats(),
           std::list<GumNode> *gumnodes = {});
-
+  /** Copy constructor */
+  GumTree(GumTree *tree);
 };
 void get_instruction_gumnodes(llvm::DenseSet<GumNode *> *nodes, GumNode *node);
 
