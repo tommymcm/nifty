@@ -127,9 +127,8 @@ void Match_Checker::add_local_unmatched(llvm::Value *src_val) {
 bool Match_Checker::check_matching() {
   if (!this->local_matches.size())
     this->match_values();
-  else
 
-    return check_node(tree->src);
+  return check_node(tree->src);
 }
 
 bool Match_Checker::check_node(GumNode *node) {

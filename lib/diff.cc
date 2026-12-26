@@ -2,6 +2,7 @@
 
 #include "nifty/assert.hh"
 #include "nifty/checker.hh"
+#include "nifty/prompt.hh"
 #include "nifty/constraints.hh"
 #include "nifty/diff.hh"
 #include "nifty/extract.hh"
@@ -329,10 +330,14 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
 
   
   Match_Checker checker(&tree, lca);
-  // TOREMOVE To debug the match checker
-  println(std::string("Is the current matching correct? ") + (checker.check_matching() ? "yes" : "no") + "\n");
-
-  // TOREMOVE
+  bool is_matching_correct = checker.check_matching();
+  println(std::string("Is the current matching correct? ") + (is_matching_correct ? "yes" : "no") + "\n");
+  
+  if(is_matching_correct){
+    Match_Refiner refiner(&tree, lca, checker.local_matches);
+    refiner.call_llm();
+    checker.rematch_values(refiner.local_matches);
+  }
 
   if (options.gumtree_stats) {
     end = high_resolution_clock::now();
