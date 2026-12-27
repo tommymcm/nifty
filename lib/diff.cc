@@ -2,11 +2,11 @@
 
 #include "nifty/assert.hh"
 #include "nifty/checker.hh"
-#include "nifty/prompt.hh"
 #include "nifty/constraints.hh"
 #include "nifty/diff.hh"
 #include "nifty/extract.hh"
 #include "nifty/gumtree.hh"
+#include "nifty/prompt.hh"
 #include "nifty/regions.hh"
 
 #include <chrono>
@@ -28,6 +28,7 @@ static void collect_dirty_src(llvm::SmallVector<GumNode *> &dirty,
     if (not node->match) {
       // unmatched => added or removed
       dirty.push_back(node);
+
       node->dirty = true;
 
       // The parent MUST be dirty
@@ -133,7 +134,8 @@ static GumNode *find_lca(GumNode *src_root,
       break; // postorder gives us deepest first
     }
   }
-  if (lca->is_instr) lca = lca->parent;
+  if (lca->is_instr)
+    lca = lca->parent;
 
   if (lca->is_block
       && (pred_size(lca->block) > 1 || succ_size(lca->block) > 1)) {
@@ -281,6 +283,8 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
     start = high_resolution_clock::now();
 
   llvm::SmallVector<GumNode *> dirty = collect_dirty(tree.src, tree.dst);
+  // Save all the matches and dirty nodes in the containers of the GumTree
+  tree.save_matching();
 
   if (options.gumtree_stats) {
     end = high_resolution_clock::now();
@@ -290,12 +294,13 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
 
   // Output the GumTree, if requested.
   if (options.dump_gumtree) {
+    println("----");
     println("---- SRC CFG (", src->getName(), ") ----");
-    print(tree.src, false);
+    print(tree.src);
     println("----");
 
     println("---- DST CFG (", dst->getName(), ") ----");
-    print(tree.dst, false);
+    print(tree.dst);
     println("----");
 
     // println("---- SRC TREE (", src->getName(), ") ----");
@@ -318,7 +323,7 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
   }
 
   // If there are no dirty nodes, then we don't need to extract any nodes.
-  if (dirty.empty()) {
+  if (!tree.is_dirty.size()) {
     println("EARLY RETURN, no dirty nodes");
     return result;
   }
@@ -328,15 +333,29 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
     start = high_resolution_clock::now();
   GumNode *lca = find_lca(tree.src, dirty);
 
-  
   Match_Checker checker(&tree, lca);
   bool is_matching_correct = checker.check_matching();
-  println(std::string("Is the current matching correct? ") + (is_matching_correct ? "yes" : "no") + "\n");
+  println(std::string("Is the current matching correct? ")
+          + (is_matching_correct ? "yes" : "no") + "\n");
 
-  if(is_matching_correct){
+  if (is_matching_correct) {
     Match_Refiner refiner(&tree, lca, checker.local_matches);
-    refiner.call_llm();
-    checker.rematch_values(refiner.local_matches);
+    refiner.refine_matching();
+    checker.rematch_and_clean_values(refiner.new_local_matches,
+                                     refiner.new_clean_nodes);
+    bool is_new_matching_correct = checker.check_matching();
+    if (is_new_matching_correct) {
+      println("The refined matching is correct!");
+      GumNode *new_lca = tree.compute_lca(checker.is_dirty);
+      println("Is new_lca == lca? ", new_lca == lca);
+      lca = new_lca;
+    } else
+      println(
+          "The refined matching is incorrect; reverting to previous LCA validation");
+  } else {
+    println(
+        "The initial matching is incorrect; reverting to full source validation");
+    lca = tree.src;
   }
 
   if (options.gumtree_stats) {
@@ -344,7 +363,6 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
 
     duration = duration_cast<microseconds>(end - start).count() / 1000000.0;
     diff_stats->find_lca_duration = duration;
-
   }
   // Computing subtree/dirty subtree sizes for threshold computations
 

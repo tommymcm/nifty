@@ -22,6 +22,30 @@ Match_Checker::Match_Checker(GumTree *tree, GumNode *lca) {
                "Roots of the GumTree passed to Match_Checker are unmatched\n");
   this->tree = tree;
   this->lca = lca;
+  this->id_matches = tree->id_matches;
+  this->is_dirty = tree->is_dirty;
+}
+
+bool Match_Checker::is_valid_id(int id) {
+  if (tree->node_ids.contains(id))
+    return true;
+  return false;
+}
+
+GumNode *Match_Checker::get_node_from_id(int id) {
+  NIFTY_ASSERT(is_valid_id(id),
+               "Cannot get the GumNode for an invalid GumNode ID");
+  return tree->node_ids[id];
+}
+
+GumNode *Match_Checker::get_match_or_null(int id) {
+  if (is_valid_id(id) && id_matches.contains(id) && is_valid_id(id_matches[id]))
+    return get_node_from_id(id_matches[id]);
+  return NULL;
+}
+
+GumNode *Match_Checker::get_match_or_null(GumNode *node) {
+  return get_match_or_null(node->idx);
 }
 
 void Match_Checker::match_values() {
@@ -56,16 +80,17 @@ void Match_Checker::match_values() {
 void Match_Checker::match_local_values(GumNode *node) {
   NIFTY_ASSERT(node,
                "GumNode passed to Match_Checker::match_local_values is NULL\n");
+  int node_id = node->idx;
   int e_type = node->get_type();
   NIFTY_ASSERT(
       e_type != -1,
       "GumNode passed to Match_Checker::match_local_values does not have a valid type\n");
-  // Map matches if it block or an instruction
+  // Map matches if it block or a non-void instruction
   if (e_type >= 1 && !node->get_value()->getType()->isVoidTy()) {
-    if (!node->match || node->match->get_value()->getType()->isVoidTy())
-      this->add_local_unmatched(node->get_value());
+    if (GumNode *match = get_match_or_null(node))
+      this->add_local_matching(node->get_value(), match->get_value());
     else
-      this->add_local_matching(node->get_value(), node->match->get_value());
+      this->add_local_unmatched(node->get_value());
   }
   // Recurse on children
   for (size_t i = 0; i < node->children.size(); i++)
@@ -73,8 +98,25 @@ void Match_Checker::match_local_values(GumNode *node) {
   return;
 }
 
-void Match_Checker::rematch_values(llvm::StringMap<std::string> &new_matches) {
-  this->local_matches = new_matches;
+void Match_Checker::rematch_and_clean_values(
+    llvm::DenseMap<int, int> &new_matches,
+    llvm::DenseSet<int> &new_clean_nodes) {
+  // TODO or NOT TODO : check whether a newly matched node was initially dirty.
+  // Does one have to ignore a harmless mistake from the LLM? Same for the dirty
+  // nodes.
+  for (const auto &[src_id, tgt_id] : new_matches)
+    id_matches[src_id] = tgt_id;
+
+  for (int node_id : new_clean_nodes) {
+    if (!is_valid_id(node_id)) {
+      debugln(
+          "There does not exist a GumNode with ID %d. Call of Match_Checker::rematch_and_clean_values is incomplete.",
+          node_id);
+      return;
+    }
+    std::cout << "Erasing " << node_id << std::endl;
+    is_dirty.erase(node_id);
+  }
 }
 
 void Match_Checker::add_local_naming(llvm::Value *val) {
@@ -125,29 +167,54 @@ void Match_Checker::add_local_unmatched(llvm::Value *src_val) {
 }
 
 bool Match_Checker::check_matching() {
-  if (!this->local_matches.size())
-    this->match_values();
-
-  return check_node(tree->src);
+  // Get the string mappings from <int, int> GumNode mappings
+  this->match_values();
+  // Number of dirty nodes must be at least 1
+  if (is_dirty.size() && check_dirty())
+    this->lca = tree->compute_lca(is_dirty);
+  else
+    return false;
+  return check_injective() && check_node(tree->src);
+}
+//@brief Check whether the ID -> ID mapping is injective
+bool Match_Checker::check_injective() {
+  llvm::DenseSet<int> seen(id_matches.size());
+  for (const auto &[key, value] : id_matches) {
+    if (seen.contains(value))
+      return false;
+    seen.insert(value);
+  }
+  return true;
+}
+//@brief Check if the dirty set contains only valid source IDs
+bool Match_Checker::check_dirty() {
+  for (int id : is_dirty) {
+    if (!is_valid_id(id) || !get_node_from_id(id)->is_source)
+      return false;
+  }
+  return true;
 }
 
 bool Match_Checker::check_node(GumNode *node) {
   NIFTY_ASSERT(
       node->get_type() != -1,
       "A GumNode passed to Match_Checker::check_node is not a region, not a block, and not an instruction\n");
-
-  if (!node->match)
+  int node_id = node->idx;
+  GumNode *match = get_match_or_null(node);
+  if (!match)
     return false;
-  if (node->get_type() != node->match->get_type())
+  if (node->get_type() != match->get_type())
     return false;
 
   // Skip check if LCA encountered; by assumption it is modified code, therefore
   // does not need to be validated.
+  // TODO or not TODO: should one forgive matching mistakes inside LCA? E.g. a
+  // region mapping to a basic block.
   if (node == this->lca)
     return true;
 
   // Only LCA can be dirty
-  if (node->dirty)
+  if (is_dirty.contains(node_id))
     return false;
 
   /*
@@ -155,16 +222,25 @@ bool Match_Checker::check_node(GumNode *node) {
      2. Recurse checks on children.
 
   */
-  GumNode *match = node->match;
   if (node->children.size() != match->children.size())
     return false;
 
-  // Check match
+  // Check if children match correctly
+  llvm::DenseSet<int> matched(node->children.size());
   for (size_t i = 0; i < node->children.size(); i++) {
-    GumNode *child = node->children[i], *match_child = child->match;
-    if (child != match_child->match || match != match_child->parent)
+    GumNode *child = node->children[i];
+    GumNode *match_of_child = get_match_or_null(child);
+    if (!match_of_child)
+      return false;
+
+    matched.insert(match_of_child->idx);
+    // The parents must also be matched
+    if (match_of_child->parent != match)
       return false;
   }
+  // Children can only map injectively
+  if (matched.size() < node->children.size())
+    return false;
 
   // Recurse on children
   for (size_t i = 0; i < node->children.size(); i++) {
@@ -184,7 +260,8 @@ bool Match_Checker::check_instr(GumNode *instr) {
                std::string("GumNode passed to ") + __FUNCTION__
                    + std::string(" is not an instruction\n"));
 
-  llvm::Instruction *src_instr = instr->instr, *tgt_instr = instr->match->instr;
+  llvm::Instruction *src_instr = instr->instr,
+                    *tgt_instr = get_match_or_null(instr)->instr;
   NIFTY_ASSERT(src_instr,
                "GumNode for a source instruction has a null instruction\n ");
   NIFTY_ASSERT(tgt_instr,

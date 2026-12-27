@@ -338,6 +338,7 @@ static bool nodes_match(GumNode *src, GumNode *tgt) {
 
 static llvm::raw_ostream &node_name(llvm::raw_ostream &os, GumNode *node) {
   // Is this a leaf (no children = plain BB) or an internal this (region)?
+  os << "<" << node->idx << "> ";
   os << (node->instr ? "Instruction" : node->region ? "Region" : "Block");
 
   // BB name or number
@@ -346,9 +347,10 @@ static llvm::raw_ostream &node_name(llvm::raw_ostream &os, GumNode *node) {
     node->block->printAsOperand(os, false);
     os << "]";
   } else if (node->instr) {
-    os << "[";
-    node->instr->print(os);
-    os << "]";
+    std::string i_string;
+    llvm::raw_string_ostream i_stream(i_string);
+    node->instr->print(i_stream);
+    os << "[" << llvm::StringRef(i_string).ltrim() << "]";
   } else {
     os << "[?]";
   }
@@ -406,11 +408,19 @@ static GumNode *build_block(
     llvm::BasicBlock *block,
     const llvm::DenseMap<llvm::BasicBlock *, unsigned> &rpo_index,
     const llvm::DenseMap<llvm::Value *, uint64_t> &hashes,
-    std::list<GumNode> *gumnodes) {
+    std::list<GumNode> *gumnodes,
+    llvm::DenseMap<int, GumNode *> &node_ids,
+    bool is_source) {
+
+  // Create a new GumNode
   gumnodes->push_back(GumNode(block, hashes));
   GumNode *node = &gumnodes->back();
+  // Assign an ID to the new GumNode
+  node->idx = gumnodes->size();
+  node_ids[node->idx] = node;
 
   node->is_block = true;
+  node->is_source = is_source;
   // Build direct instruction children
   unsigned counter = 0;
   for (llvm::Instruction &instr : *block) {
@@ -418,7 +428,10 @@ static GumNode *build_block(
     // Notes: rpo_index for instructions is not needed
     gumnodes->push_back(GumNode(&instr, hashes));
     GumNode *child = &gumnodes->back();
+    child->idx = gumnodes->size();
+    node_ids[child->idx] = child;
     child->is_instr = true;
+    child->is_source = is_source;
     child->parent = node;
     node->children.push_back(child);
 
@@ -433,13 +446,19 @@ static GumNode *build_region(
     llvm::Region *region,
     const llvm::DenseMap<llvm::BasicBlock *, unsigned> &rpo_index,
     const llvm::DenseMap<llvm::Value *, uint64_t> &hashes,
-    std::list<GumNode> *gumnodes) {
+    std::list<GumNode> *gumnodes,
+    llvm::DenseMap<int, GumNode *> &node_ids,
+    bool is_source) {
 
   // Create a node for this region.
   gumnodes->push_back(GumNode(region, hashes));
   GumNode *node = &gumnodes->back();
+  // Assign an ID to this region
+  node->idx = gumnodes->size();
+  node_ids[node->idx] = node;
 
   node->is_region = true;
+  node->is_source = is_source;
 
   { // Build the children.
 
@@ -449,8 +468,12 @@ static GumNode *build_region(
     // Build direct subregion children.
     for (std::unique_ptr<llvm::Region> &sub_region : *region) {
       unsigned index = rpo_index.lookup(sub_region->getEntry());
-      GumNode *child =
-          build_region(sub_region.get(), rpo_index, hashes, gumnodes);
+      GumNode *child = build_region(sub_region.get(),
+                                    rpo_index,
+                                    hashes,
+                                    gumnodes,
+                                    node_ids,
+                                    is_source);
       child->parent = node;
       ordered_children.emplace_back(child, index);
     }
@@ -466,7 +489,8 @@ static GumNode *build_region(
         continue;
 
       unsigned index = rpo_index.lookup(block);
-      GumNode *child = build_block(block, rpo_index, hashes, gumnodes);
+      GumNode *child =
+          build_block(block, rpo_index, hashes, gumnodes, node_ids, is_source);
       child->parent = node;
       ordered_children.emplace_back(child, index);
     }
@@ -501,7 +525,9 @@ static GumNode *build_region(
 
 GumNode *build_tree(llvm::Function *function,
                     llvm::RegionInfo *regions,
-                    std::list<GumNode> *gumnodes) {
+                    std::list<GumNode> *gumnodes,
+                    llvm::DenseMap<int, GumNode *> &node_ids,
+                    bool is_source) {
   // debugln("==== Build Tree ====");
 
   // debugln("---- Hash Instructions ----");
@@ -520,7 +546,9 @@ GumNode *build_tree(llvm::Function *function,
   return build_region(regions->getTopLevelRegion(),
                       rpo_index,
                       inst_hashes,
-                      gumnodes);
+                      gumnodes,
+                      node_ids,
+                      is_source);
 }
 
 // ====---- GumTree Top-down ----==== //
@@ -1006,21 +1034,22 @@ GumTree::GumTree(llvm::Function *src,
                  double match_threshold,
                  DiffStats *diff_stats,
                  std::list<GumNode> *gumnodes)
-  : matches{} {
+  : matches{},
+    gumnodes(gumnodes) {
   // To prevent any redeclaration/no declaration errors
   auto start = high_resolution_clock::now();
   auto end = high_resolution_clock::now();
   double duration = 0.0;
   // Build GumTree.
   start = high_resolution_clock::now();
-  { this->src = build_tree(src, src_regions, gumnodes); }
+  { this->src = build_tree(src, src_regions, gumnodes, node_ids, true); }
   end = high_resolution_clock::now();
   duration = duration_cast<microseconds>(end - start).count() / 1000000.0;
   diff_stats->build_tree_src_duration = duration;
   diff_stats->src_tree_height = this->src->height;
 
   start = high_resolution_clock::now();
-  { this->dst = build_tree(dst, dst_regions, gumnodes); }
+  { this->dst = build_tree(dst, dst_regions, gumnodes, node_ids, false); }
   end = high_resolution_clock::now();
   duration = duration_cast<microseconds>(end - start).count() / 1000000.0;
   diff_stats->build_tree_tgt_duration = duration;
@@ -1068,7 +1097,74 @@ GumTree::GumTree(GumTree *tree) {
   src = tree->src;
   dst = tree->dst;
   matches = tree->matches;
-  is_clean = tree->is_clean;
+  is_dirty = tree->is_dirty;
   gumnodes = tree->gumnodes;
+  // TODO: this should not be a copy operation, which it is right now
+  node_ids = tree->node_ids;
+}
+
+/** GumTree Helper functions */
+bool GumTree::is_valid_id(int id){
+  return node_ids.contains(id);
+}
+
+GumNode *GumTree::get_match_or_null(int id){
+  if(is_valid_id(id) && id_matches.contains(id) && is_valid_id(id_matches[id])) return node_ids[id_matches[id]];
+  return NULL;
+}
+
+GumNode *GumTree::get_match_or_null(GumNode *node){
+  NIFTY_ASSERT(node, std::string("NULL GumNode passed to ") + __FUNCTION__);
+  return get_match_or_null(node->idx);
+}
+
+//@brief Save matching and dirty data into tree containers (matches and
+// is_dirty)
+void GumTree::save_matching() {
+  save_matching_node(src);
+  save_matching_node(dst);
+}
+
+void GumTree::save_matching_node(GumNode *node) {
+  NIFTY_ASSERT(node,
+               std::string("GumNode passed to ") + __FUNCTION__ + " is NULL\n");
+
+  if (node->match) {
+    matches[node] = node->match;
+    id_matches[node->idx] = node->match->idx;
+  }
+  if (node->dirty && node->is_source)
+    is_dirty.insert(node->idx);
+
+  for (GumNode *child : node->children)
+    save_matching_node(child);
+}
+
+GumNode *GumTree::compute_lca(llvm::DenseSet<int> &is_dirty) {
+  // Walk each dirty node up to the root.
+  llvm::DenseMap<int, unsigned> ancestor_count;
+  for (int id : is_dirty) {
+    GumNode *current = node_ids[id];
+    while (current) {
+      ++ancestor_count[current->idx];
+      current = current->parent;
+    }
+  }
+  GumNode *src_root = this->src;
+  GumNode *lca = this->src;
+  for (GumNode *node : src_root->postorder()) {
+    if (ancestor_count[node->idx] == is_dirty.size()) {
+      lca = node;
+      break; // postorder gives us deepest first
+    }
+  }
+  if (lca->is_instr)
+    lca = lca->parent;
+  if (lca->is_block
+      && (pred_size(lca->block) > 1 || succ_size(lca->block) > 1)) {
+    lca = lca->parent;
+  }
+
+  return lca;
 }
 } // namespace nifty

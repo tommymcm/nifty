@@ -39,24 +39,33 @@ namespace nifty {
 struct Match_Refiner {
   GumTree *tree;
   GumNode *lca;
-  llvm::StringMap<std::string> local_matches;
-  // TODO: JSON Objects for the LLM
 
-  // TODO: JSON Objects from the LLM
+  // Will contain only newly matched values
+  llvm::DenseMap<int, int> new_local_matches;
+  // Will contain newly cleaned up GumNode IDs
+  llvm::DenseSet<int> new_clean_nodes;
+
   rapidjson::Document response_objects;
 
   Match_Refiner(GumTree *tree,
                 GumNode *lca,
                 llvm::StringMap<std::string> &local_matches)
     : tree(tree),
-      local_matches(local_matches){};
+      lca(lca){};
 
+  // The whole refinement
+  void refine_matching();
   // TODO: Before the prompt
   // The prompt
   void call_llm();
+  void lca_to_json(rapidjson::Document &lca_json);
+  void lca_to_json_node(rapidjson::Value::Object &obj,
+                        rapidjson::Document::AllocatorType &a,
+                        GumNode *node);
   // TODO: After the prompt
   void parse_json_from_response(std::string &response);
   void process_new_local_matches();
+  void process_new_clean_nodes();
 };
 
 } // namespace nifty

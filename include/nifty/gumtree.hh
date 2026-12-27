@@ -41,6 +41,12 @@ struct GumNode {
   // Whether marked as dirty
   bool dirty = false;
 
+  // Global ID
+  int idx = -1;
+
+  // Is it in SRC or DST GumTree
+  bool is_source = true;
+
   /** Construct a node for the instruction */
   GumNode(llvm::Instruction *instr,
           const llvm::DenseMap<llvm::Value *, uint64_t> &cache);
@@ -70,8 +76,12 @@ struct GumTree {
   GumNode *src, *dst;
   /** Matched nodes and the respective values */
   GumMatches matches;
+  /** GumNode matchings (ID to ID) */
+  llvm::DenseMap<int, int> id_matches;
   /** Whether GumNodes are clean or dirty */
-  llvm::DenseMap<GumNode *, bool> is_clean;
+  llvm::DenseSet<int> is_dirty;
+  /** IDs of GumNodes (the reverse mapping is stored in GumNodes themselves) */
+  llvm::DenseMap<int, GumNode *> node_ids;
 
   /** Stable container for GumNodes */
   std::list<GumNode> *gumnodes;
@@ -87,6 +97,18 @@ struct GumTree {
           std::list<GumNode> *gumnodes = {});
   /** Copy constructor */
   GumTree(GumTree *tree);
+
+  /** Helper functions */
+  bool is_valid_id(int id);
+  GumNode *get_match_or_null(int id);
+  GumNode *get_match_or_null(GumNode *node);
+  
+  /** Save the matching and dirty info from GumNodes into matches and is_dirty
+   */
+  void save_matching();
+  void save_matching_node(GumNode *node);
+  GumNode *compute_lca(llvm::DenseSet<int> &is_dirty);
+
 };
 void get_instruction_gumnodes(llvm::DenseSet<GumNode *> *nodes, GumNode *node);
 
