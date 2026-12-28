@@ -339,19 +339,28 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
           + (is_matching_correct ? "yes" : "no") + "\n");
 
   if (is_matching_correct) {
-    Match_Refiner refiner(&tree, lca, checker.local_matches);
-    refiner.refine_matching();
-    checker.rematch_and_clean_values(refiner.new_local_matches,
-                                     refiner.new_clean_nodes);
-    bool is_new_matching_correct = checker.check_matching();
-    if (is_new_matching_correct) {
-      println("The refined matching is correct!");
-      GumNode *new_lca = tree.compute_lca(checker.is_dirty);
-      println("Is new_lca == lca? ", new_lca == lca);
-      lca = new_lca;
+    if (tree.is_dirty.size() > 1) {
+      Match_Refiner refiner(&tree, lca, checker.local_matches);
+      refiner.refine_matching();
+      if (refiner.refine_successful) {
+        checker.rematch_and_clean_values(refiner.new_local_matches,
+                                         refiner.new_clean_nodes);
+        bool is_new_matching_correct = checker.check_matching();
+        if (is_new_matching_correct) {
+          println("The refined matching is correct!");
+          GumNode *new_lca = tree.compute_lca(checker.is_dirty);
+          println("Is new_lca == lca? ", new_lca == lca);
+          lca = new_lca;
+        } else
+          println(
+              "The refined matching is incorrect; reverting to previous LCA validation");
+      } else {
+        println(
+            "Match_Refiner did not successfully refine the matching (error occured); reverting to previous LCA validation");
+      }
     } else
-      println(
-          "The refined matching is incorrect; reverting to previous LCA validation");
+      println("Skipping matching refinement as there is only one dirty node");
+
   } else {
     println(
         "The initial matching is incorrect; reverting to full source validation");

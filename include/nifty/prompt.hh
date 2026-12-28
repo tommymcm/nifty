@@ -46,6 +46,8 @@ struct Match_Refiner {
   llvm::DenseSet<int> new_clean_nodes;
 
   rapidjson::Document response_objects;
+  // To avoid crashes when the response of an LLM does not follow the guidelines
+  bool refine_successful = false;
 
   Match_Refiner(GumTree *tree,
                 GumNode *lca,

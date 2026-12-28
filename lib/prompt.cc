@@ -7,6 +7,18 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+/** Model Parameters */
+#define IS_LITE_LLM 1
+#define API_KEY_VARIABLE "BABYBEL_API_KEY"
+#define MODEL "z-ai/glm-5.3-flash"
+#define TEMPERATURE 1.0
+#define TOP_P 0.95
+#define REASONING_EFFORT "high"
+
+#if IS_LITE_LLM
+#  define NUM_RETRIES 1
+#endif
+
 namespace nifty {
 
 std::string prompt_instructions =
@@ -22,33 +34,32 @@ There are 2 keywords appearing in the matching:
 
 Your goal is to refine the result of the matching, namely to identify further matching entities, and identify whether entities are correctly classified as clean or dirty. You are to do this via identifying which variables, although with syntactically different names, are used in similar instructions. Disregard what value they are computing, but rather focus on how it is later used.
 
-Refine as much as possible without breaking any of the indicated rules.
+Refine as much as possible without breaking any of the indicated rules. Return within a half a minute. Do not output a summary,nothing but the JSON object. I repeat, do not output anything other than the JSON object.
 
-Output the matching refinement as a single JSON object (nothing else, no notes), which contains 2 objects with the following keys: new_local_matches, new_clean_instruction. Here is a description of what each of those objects must have:
+Output the matching refinement as a single JSON object (nothing else, no notes), which contains 2 objects with the following keys: new_local_matches, new_clean_nodes. Here is a description of what each of those objects must have:
 - new_local_matches must be an array of the following objects: each objects contains two JSON values, one for "src" key with the value of src GumNode ID, and the other for "tgt" key with the value of tgt GumNode ID.
 - new_clean_nodes must be an array of new clean source GumNodes, which must be given via their IDs.
 
-  Here is the JSON representation of the GumTree to be refined (markdown-like embedding):
-```json
+  Here is the JSON representation of the GumTree to be refined:
+
         )prompt_delim";
 
 void Match_Refiner::refine_matching() {
   // Calls the LLM for a refined matching, and the required response JSON
   // objects are stored in the respose_objects field
   call_llm();
-
   // Process the new matching details from the response
   process_new_local_matches();
   process_new_clean_nodes();
 }
 void Match_Refiner::call_llm() {
 
-  const char *api_key = std::getenv("OPENAI_API_KEY");
+  const char *api_key = std::getenv(API_KEY_VARIABLE);
   if (!api_key) {
-    debugln("OPEN_API_KEY is not set");
+    debugln(API_KEY_VARIABLE, " is not set");
     return;
   }
-  std::string model = "CSCS-Inference/Qwen/Qwen3.8-Flash-Next-FP8";
+  std::string model = MODEL;
   // TODO: convert the LCA GumTree's into a json object
   rapidjson::Document prompt_json;
   lca_to_json(prompt_json);
@@ -56,12 +67,16 @@ void Match_Refiner::call_llm() {
   rapidjson::Writer<rapidjson::StringBuffer> p_w(p_buf);
   prompt_json.Accept(p_w);
   std::string prompt_json_string = p_buf.GetString();
-  std::string prompt = prompt_instructions + prompt_json_string + "\n```";
+  std::string prompt = prompt_instructions + prompt_json_string + "\n";
   std::cout << "The json part of the prompt is " << std::endl;
   std::cout << prompt_json_string << std::endl;
   // Construct the following JSON object
   // {"model": "CSCS-Inference/Qwen/Qwen3.8-27B-FP8",
-  // "messages": [{"role": "user", "content": "prompt"}]}}
+  // "messages": [{"role": "user", "content": "prompt"}],
+  // "temperature" : 1.0,
+  // "top_p" : 0.95,
+  // "reasoning_effort" : "max"
+  // }
 
   rapidjson::StringBuffer buf;
   rapidjson::Writer<rapidjson::StringBuffer> w(buf);
@@ -80,6 +95,20 @@ void Match_Refiner::call_llm() {
   w.EndObject();
   w.EndArray();
 
+  w.Key("temperature");
+  w.Double(TEMPERATURE);
+
+  w.Key("top_p");
+  w.Double(TOP_P);
+
+  w.Key("reasoning_effort");
+  w.String(REASONING_EFFORT);
+
+  if (IS_LITE_LLM) {
+    w.Key("num_retries");
+    w.Int(NUM_RETRIES);
+  }
+
   w.EndObject();
 
   // Defining the headers
@@ -97,12 +126,12 @@ void Match_Refiner::call_llm() {
   };
   curl_easy_setopt(curl,
                    CURLOPT_URL,
-                   "https://api.swissai.svc.cscs.ch/v1/chat/completions");
+                   "https://babybel-1.cs.northwestern.edu/v1/chat/completions");
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
   curl_easy_setopt(curl, CURLOPT_POSTFIELDS, buf.GetString());
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, +append);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &llm_response);
-  curl_easy_setopt(curl, CURLOPT_TIMEOUT, 300L);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
   // Send the prompt
   CURLcode rc = curl_easy_perform(curl);
   long status = 0;
@@ -159,13 +188,16 @@ void Match_Refiner::lca_to_json_node(rapidjson::Value::Object &obj,
   }
 
   std::string label;
+  llvm::raw_string_ostream label_stream(label);
   switch (node->get_type()) {
     case 0:
-      {llvm::raw_string_ostream label_stream(label);
-      node->region->print(label_stream);}
+      node->region->print(label_stream);
       break;
-    default:
-      label = node->get_value()->getNameOrAsOperand();
+    case 1:
+      node->block->printAsOperand(label_stream);
+      break;
+    case 2:
+      node->instr->print(label_stream);
       break;
   }
 
@@ -189,7 +221,7 @@ void Match_Refiner::lca_to_json_node(rapidjson::Value::Object &obj,
     rapidjson::Value new_child_val(rapidjson::kObjectType);
     rapidjson::Value::Object child_obj = new_child_val.GetObject();
     lca_to_json_node(child_obj, a, child);
-  children.PushBack(new_child_val, a);
+    children.PushBack(new_child_val, a);
   }
   obj.AddMember("children", children, a);
 }
@@ -239,6 +271,7 @@ void Match_Refiner::parse_json_from_response(std::string &llm_response) {
     return;
   }
 
+  refine_successful = true;
   return;
 }
 //@brief Function that expands the local matches with new
