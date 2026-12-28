@@ -48,6 +48,34 @@ GumNode *Match_Checker::get_match_or_null(GumNode *node) {
   return get_match_or_null(node->idx);
 }
 
+GumNode *Match_Checker::compute_lca() {
+  // Walk each dirty node up to the root.
+  llvm::DenseMap<int, unsigned> ancestor_count;
+  for (int id : is_dirty) {
+    GumNode *current = this->tree->node_ids[id];
+    while (current) {
+      ++ancestor_count[current->idx];
+      current = current->parent;
+    }
+  }
+  GumNode *src_root = this->tree->src;
+  GumNode *lca = this->tree->src;
+  for (GumNode *node : src_root->postorder()) {
+    if (ancestor_count[node->idx] == is_dirty.size()) {
+      lca = node;
+      break; // postorder gives us deepest first
+    }
+  }
+  if (lca->is_instr)
+    lca = lca->parent;
+  if (lca->is_block
+      && (pred_size(lca->block) > 1 || succ_size(lca->block) > 1)) {
+    lca = lca->parent;
+  }
+
+  return lca;
+}
+
 void Match_Checker::match_values() {
   // First match function arguments
   GumNode *src_node = this->tree->src;
@@ -171,7 +199,7 @@ bool Match_Checker::check_matching() {
   this->match_values();
   // Number of dirty nodes must be at least 1
   if (is_dirty.size() && check_dirty())
-    this->lca = tree->compute_lca(is_dirty);
+    this->lca = this->compute_lca();
   else
     return false;
   return check_injective() && check_node(tree->src);

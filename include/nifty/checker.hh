@@ -31,6 +31,7 @@ struct Match_Checker {
   GumNode *get_node_from_id(int id);
   GumNode *get_match_or_null(int id);
   GumNode *get_match_or_null(GumNode *node);
+  GumNode *compute_lca();
   void match_values();
   void match_local_values(GumNode *node);
   void rematch_and_clean_values(llvm::DenseMap<int, int> &new_local_matches, llvm::DenseSet<int> &new_clean_nodes);

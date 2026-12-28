@@ -45,6 +45,7 @@ Output the matching refinement as a single JSON object (nothing else, no notes),
         )prompt_delim";
 
 void Match_Refiner::refine_matching() {
+  this->refine_successful = false;
   // Calls the LLM for a refined matching, and the required response JSON
   // objects are stored in the respose_objects field
   call_llm();
