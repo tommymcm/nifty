@@ -173,8 +173,22 @@ void create_loads(llvm::SetVector<llvm::Value *> *values,
     llvm::raw_string_ostream ty_stream(ty);
     value->getType()->print(ty_stream);
     ty = "load_" + ty;
+    llvm::Function *old_func = out_module->getFunction(ty);
+    if (old_func) {
+      // A function with correct attributes already present
+      if (old_func->getAttributes().getFnAttrs().getNumAttributes() == 1
+          && old_func->doesNotAccessMemory())
+        break;
+      else
+        NIFTY_ASSERT(
+            false,
+            ty + " function is already defined, but does not have the required attributes");
+    }
     llvm::FunctionCallee func_callee =
         out_module->getOrInsertFunction(ty, func);
+    llvm::Function *new_func =
+        llvm::dyn_cast<llvm::Function>(func_callee.getCallee());
+    new_func->setDoesNotAccessMemory();
     llvm::CallInst *load_call =
         builder->CreateCall(func_callee, {}, value->getName());
 
@@ -422,12 +436,7 @@ std::pair<llvm::Function *, llvm::Function *> extract(
                false);
 
   // Go through live-in values in SRC and TGT not in the intersection
-  create_loads(&src_in_excl,
-               &src_builder,
-               &src_vmap,
-               src_module,
-               src_out_module,
-               false);
+
   // Exclusively SRC live-ins
   create_loads(&src_in_excl,
                &src_builder,
@@ -435,13 +444,6 @@ std::pair<llvm::Function *, llvm::Function *> extract(
                src_module,
                src_out_module,
                false);
-
-  create_loads(&src_in_excl,
-               &tgt_builder,
-               &tgt_vmap,
-               tgt_module,
-               tgt_out_module,
-               true);
 
   // Exclusively TGT live-ins
   create_loads(&tgt_in_excl,
@@ -451,12 +453,6 @@ std::pair<llvm::Function *, llvm::Function *> extract(
                tgt_out_module,
                false);
 
-  create_loads(&tgt_in_excl,
-               &src_builder,
-               &src_vmap,
-               src_module,
-               src_out_module,
-               true);
 
   // Jump into the first block in the array, assumed to be the single-entry.
   src_builder.CreateBr(src_first_block);
