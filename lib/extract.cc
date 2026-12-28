@@ -365,34 +365,6 @@ std::pair<llvm::Function *, llvm::Function *> extract(
 
   // Create value mappers.
   llvm::ValueToValueMapTy src_vmap, tgt_vmap;
-  /*
-  // TOREMOVE Change live-ins to new function arguments
-
-  // Create new FunctionType for new live-in variables.
-  llvm::SmallVector<llvm::Type *> new_args(
-      src_function->getFunctionType()->params());
-  // Intersection live-ins
-  for (llvm::Value *val : src_in_inter) {
-    llvm::Type *val_ty = val->getType();
-    new_args.emplace_back(val_ty);
-  }
-  // Exclusively SRC live-ins
-  for (llvm::Value *val : src_in_excl) {
-    llvm::Type *val_ty = val->getType();
-    new_args.emplace_back(val_ty);
-  }
-  // Exclusively TGT live-ins
-  for (llvm::Value *val : tgt_in_excl) {
-    llvm::Type *val_ty = val->getType();
-    new_args.emplace_back(val_ty);
-  }
-
-  llvm::FunctionType *new_func_ty =
-      llvm::FunctionType::get(src_function->getFunctionType()->getReturnType(),
-                              new_args,
-                              src_function->getFunctionType()->isVarArg());
-  */
-  // TOREMOVE
 
   // Create new functions.
   llvm::Function *src_out_function = llvm::Function::Create(
@@ -405,40 +377,6 @@ std::pair<llvm::Function *, llvm::Function *> extract(
       llvm::GlobalVariable::LinkageTypes::ExternalLinkage,
       tgt_function->getName(), // NOTE: consumers should rename.
       tgt_out_module);
-  /*
-  // TOREMOVE
-  // Mapping live-in variables to arguments: use llvm::Function getArgsList,
-  // then downcast to llvm::Value
-  unsigned orig_arg_num = src_function->getFunctionType()->getNumParams(),
-           inter_num = src_in_inter.size(), common = orig_arg_num + inter_num,
-  src_excl_num = src_in_excl.size(), tgt_excl_num = tgt_in_excl.size();
-  std::cerr << "START MAPPING\n";
-  // Mapping original arguments.
-  for(unsigned i = 0; i<orig_arg_num ; i++){
-    src_vmap[src_function->getArg(i)] = src_out_function->getArg(i);
-    tgt_vmap[tgt_function->getArg(i)] = tgt_out_function->getArg(i);
-  }
-  std::cerr << "START MAPPING INTER\n";
-  // Mapping variables in the intersection
-  for(unsigned i = 0; i < inter_num ; i++){
-    std::cerr << "GOING THROUGH ARG " << i << "\n";
-    src_vmap[src_in_inter[i]] = src_out_function->getArg(i + orig_arg_num);
-    tgt_vmap[tgt_in_inter[i]] = tgt_out_function->getArg(i + orig_arg_num);
-  }
-  std::cerr << "START EXCL SRC\n";
-  // Mapping exclusively SRC live-ins
-  for(unsigned s_i = 0; s_i < src_excl_num; s_i++){
-    src_vmap[src_in_excl[s_i]] = src_out_function->getArg(common + s_i);
-  }
-  std::cerr << "START MAPPING EXCL TGT\n";
-  // Mapping exclusively TGT live-ins
-  for(unsigned t_i = 0; t_i < tgt_excl_num; t_i++){
-    tgt_vmap[tgt_in_excl[t_i]] = tgt_out_function->getArg(common + src_excl_num
-  + t_i);
-  }
-  std::cerr << "END MAPPING\n";
-  */
-  // TOREMOVE
 
   // Create entry blocks.
   llvm::BasicBlock *src_entry_block =
@@ -547,6 +485,10 @@ std::pair<llvm::Function *, llvm::Function *> extract(
 
   // Collect the set of exiting edges from the blockset.
   llvm::SmallVector<llvm::BasicBlockEdge> src_exit_edges, tgt_exit_edges;
+  // There can only be at most one exit block
+  // Stays NULL if all blocks return, which can be the case in an SESE region
+  llvm::BasicBlock *src_exit = NULL, *tgt_exit = NULL;
+  bool src_ret = false, tgt_ret = false;
 
   for (llvm::BasicBlock *block : src_blocks) {
     for (llvm::BasicBlock *succ : llvm::successors(block)) {
@@ -555,8 +497,26 @@ std::pair<llvm::Function *, llvm::Function *> extract(
         continue;
       // Register the non-local edge.
       src_exit_edges.emplace_back(block, succ);
+
+      if (src_exit && succ != src_exit)
+        NIFTY_ASSERT(
+            false,
+            "An SESE cannot have more than one exit block. Problem in source blocks coextraction.");
+      if (src_ret)
+        NIFTY_ASSERT(
+            false,
+            "An SESE region cannot have simultaneously return and branch to an outside block. Problem in source.");
+      src_exit = succ;
+    }
+    if (!llvm::succ_size(block)) {
+      src_ret = true;
+      if (src_exit)
+        NIFTY_ASSERT(
+            false,
+            "An SESE cannot have a block with a return instruction and an outside exit block simultaneously. Problem in source blocks coextraction.");
     }
   }
+
   for (llvm::BasicBlock *block : tgt_blocks) {
     for (llvm::BasicBlock *succ : llvm::successors(block)) {
       // Skip local edges.
@@ -564,23 +524,36 @@ std::pair<llvm::Function *, llvm::Function *> extract(
         continue;
       // Register the non-local edge.
       tgt_exit_edges.emplace_back(block, succ);
+      if (tgt_exit && succ != tgt_exit)
+        NIFTY_ASSERT(
+            false,
+            "An SESE cannot have more than one exit block. Problem in target blocks coextraction.");
+      if (tgt_ret)
+        NIFTY_ASSERT(
+            false,
+            "An SESE region cannot have simultaneously return and branch to an outside block. Problem in targets.");
+      tgt_exit = succ;
+    }
+    if (!llvm::succ_size(block)) {
+      tgt_ret = true;
+      if (tgt_exit)
+        NIFTY_ASSERT(
+            false,
+            "An SESE cannot have a block with a return instruction and an outside exit block simultaneously. Problem in target blocks coextraction.");
     }
   }
 
   // Non-local blocks which are exit targets.
   llvm::DenseMap<llvm::BasicBlockEdge, llvm::BasicBlock *> src_exit_blocks;
   llvm::DenseMap<llvm::BasicBlockEdge, llvm::BasicBlock *> tgt_exit_blocks;
-
   // debugln("==== ADD EXIT BLOCK BRANCHES ====");
   for (llvm::BasicBlockEdge &edge : src_exit_edges) {
     auto [_it, fresh] =
         src_exit_blocks.try_emplace(edge, src_cocka2_exit_block);
-    NIFTY_ASSERT(fresh, "Cloned the same exit edge twice, something is off");
   }
   for (llvm::BasicBlockEdge &edge : tgt_exit_edges) {
     auto [_it, fresh] =
         tgt_exit_blocks.try_emplace(edge, tgt_cocka2_exit_block);
-    NIFTY_ASSERT(fresh, "Cloned the same exit edge twice, something is off");
   }
 
   // Clone over all of the other blocks.
@@ -607,271 +580,7 @@ std::pair<llvm::Function *, llvm::Function *> extract(
     tgt_vmap[orig_block] = clone_block;
   }
 
-  llvm::PHINode *src_exit_phi = nullptr, *tgt_exit_phi = nullptr;
-  // COCKA2_TODO: make it a separate function
-  if (src_exit_edges.size()) {
-    llvm::DenseSet<llvm::BasicBlock *> seen_start_blocks;
-    src_builder.SetInsertPoint(src_cocka2_exit_block->getTerminator());
-    llvm::ReversePostOrderTraversal<llvm::Function *> rpo(src_function);
-    src_exit_phi = src_builder.CreatePHI(llvm::Type::getInt64Ty(src_context),
-                                         src_exit_edges.size());
-
-    for (const llvm::BasicBlockEdge &edge : src_exit_edges) {
-      llvm::BasicBlock *start_block =
-          const_cast<llvm::BasicBlock *>(edge.getStart());
-      llvm::BasicBlock *end_block =
-          const_cast<llvm::BasicBlock *>(edge.getEnd());
-
-      // Even if there are two non-local exits, the "cocka2_exit_value" must be
-      // defined only once
-      if (seen_start_blocks.contains(start_block))
-        continue;
-      seen_start_blocks.insert(start_block);
-
-      llvm::BasicBlock *cloned_start =
-          dyn_cast<llvm::BasicBlock>(src_vmap[start_block]);
-      llvm::Value *cocka2_exit_value;
-
-      llvm::Instruction *cloned_term = cloned_start->getTerminator();
-      src_builder.SetInsertPoint(cloned_term);
-
-      llvm::CondBrInst *cond_br = dyn_cast<llvm::CondBrInst>(cloned_term);
-      llvm::UncondBrInst *uncond_br = dyn_cast<llvm::UncondBrInst>(cloned_term);
-      llvm::SwitchInst *sw = dyn_cast<llvm::SwitchInst>(cloned_term);
-      llvm::UnreachableInst *unreach =
-          dyn_cast<llvm::UnreachableInst>(cloned_term);
-
-      if (!(cond_br || uncond_br || sw || unreach)) {
-        std::cerr << "MAPPED BLOCK: \n";
-        cloned_start->dump();
-        std::cerr << "Function name: "
-                  << src_blocks[0]->getParent()->getNameOrAsOperand()
-                  << std::endl;
-        std::cerr << "SRC BLOCK name :" << start_block->getNameOrAsOperand()
-                  << std::endl;
-      }
-      NIFTY_ASSERT(
-          cond_br || uncond_br || sw || unreach,
-          "Non-local exit targets must arise from branch instructions!");
-      // Unconditional branch -> just the block's reverse post order
-      if (uncond_br) {
-        // Get the non-local target block
-
-        llvm::BasicBlock *non_local = uncond_br->getSuccessor();
-
-        llvm::Constant *zero =
-            llvm::ConstantInt::get(llvm::Type::getInt64Ty(src_context), 0);
-        llvm::Constant *order = NULL;
-
-        unsigned i = 0;
-        for (llvm::BasicBlock *block : rpo) {
-          if (block == non_local) {
-            order =
-                llvm::ConstantInt::get(llvm::Type::getInt64Ty(src_context), i);
-            break;
-          }
-
-          i++;
-        }
-
-        NIFTY_ASSERT(order,
-                     "Non-local exit block " + non_local->getNameOrAsOperand()
-                         + " not found in the function");
-
-        cocka2_exit_value = src_builder.CreateAdd(
-            zero,
-            order,
-            "cocka2_exit_value_" + cloned_start->getNameOrAsOperand());
-      }
-      // Conditional branch/switch -> exit_value based on select of the
-      // condition
-      if (cond_br) {
-        llvm::BasicBlock *non_local1 = cond_br->getSuccessor(0);
-        llvm::BasicBlock *non_local2 = cond_br->getSuccessor(1);
-        llvm::Value *br_cond = cond_br->getCondition();
-        llvm::Constant *order1 = NULL, *order2 = NULL;
-
-        unsigned i = 0;
-        for (llvm::BasicBlock *block : rpo) {
-          if (block == non_local1)
-            order1 =
-                llvm::ConstantInt::get(llvm::Type::getInt64Ty(src_context), i);
-          if (block == non_local2)
-            order2 =
-                llvm::ConstantInt::get(llvm::Type::getInt64Ty(src_context), i);
-
-          if (order1 && order2)
-            break;
-          i++;
-        }
-
-        NIFTY_ASSERT(order1 && order2,
-                     "At least one of the non-local exit "
-                     "blocks out of : "
-                         + non_local1->getNameOrAsOperand() + " and "
-                         + non_local2->getNameOrAsOperand()
-                         + " not found in the function!");
-        cocka2_exit_value = src_builder.CreateSelect(
-            br_cond,
-            order1,
-            order2,
-            "cocka2_exit_value_" + cloned_start->getNameOrAsOperand());
-      }
-
-      if (sw)
-        cocka2_exit_value = switch_term(sw,
-                                        &src_builder,
-                                        cloned_start,
-                                        cloned_term,
-                                        &src_context,
-                                        &rpo);
-
-      // Add the branch value in the phi node.
-
-      src_exit_phi->addIncoming(cocka2_exit_value, cloned_start);
-    }
-
-    // Consume the value of non-local exit block.
-    src_builder.SetInsertPoint(src_cocka2_exit_block->getTerminator());
-    llvm::FunctionType *func =
-        llvm::FunctionType::get(llvm::Type::getVoidTy(src_context),
-                                llvm::Type::getInt64Ty(src_context),
-                                false);
-    // Getting the string of the type
-    std::string ty = "store_exit";
-    llvm::FunctionCallee func_callee =
-        src_out_module->getOrInsertFunction(ty, func);
-    llvm::CallInst *store_call =
-        src_builder.CreateCall(func_callee, { src_exit_phi });
-  }
-
-  if (tgt_exit_edges.size()) {
-    llvm::DenseSet<llvm::BasicBlock *> seen_start_blocks;
-    tgt_builder.SetInsertPoint(tgt_cocka2_exit_block->getTerminator());
-    llvm::ReversePostOrderTraversal<llvm::Function *> rpo(tgt_function);
-    tgt_exit_phi = tgt_builder.CreatePHI(llvm::Type::getInt64Ty(tgt_context),
-                                         tgt_exit_edges.size());
-
-    for (const llvm::BasicBlockEdge &edge : tgt_exit_edges) {
-      llvm::BasicBlock *start_block =
-          const_cast<llvm::BasicBlock *>(edge.getStart());
-      llvm::BasicBlock *end_block =
-          const_cast<llvm::BasicBlock *>(edge.getEnd());
-
-      // Even if there are two non-local exits, the "cocka2_exit_value" must be
-      // defined only once
-      if (seen_start_blocks.contains(start_block))
-        continue;
-      seen_start_blocks.insert(start_block);
-
-      llvm::BasicBlock *cloned_start =
-          dyn_cast<llvm::BasicBlock>(tgt_vmap[start_block]);
-      llvm::Value *cocka2_exit_value;
-
-      llvm::Instruction *cloned_term = cloned_start->getTerminator();
-      tgt_builder.SetInsertPoint(cloned_term);
-
-      llvm::CondBrInst *cond_br = dyn_cast<llvm::CondBrInst>(cloned_term);
-      llvm::UncondBrInst *uncond_br = dyn_cast<llvm::UncondBrInst>(cloned_term);
-      llvm::SwitchInst *sw = dyn_cast<llvm::SwitchInst>(cloned_term);
-      llvm::UnreachableInst *unreach = dyn_cast<llvm::UnreachableInst>(cloned_term);
-
-      if (!(cond_br || uncond_br || sw || unreach)) {
-        std::cerr << "MAPPED BLOCK: \n";
-        cloned_start->dump();
-        std::cerr << "Function name: "
-                  << src_blocks[0]->getParent()->getNameOrAsOperand()
-                  << std::endl;
-        std::cerr << "SRC BLOCK name :" << start_block->getNameOrAsOperand()
-                  << std::endl;
-      }
-      NIFTY_ASSERT(
-          cond_br || uncond_br || sw || unreach,
-          "Non-local exit targets must arise from branch instructions!");
-      // Unconditional branch -> just the block's reverse post order
-      if (uncond_br) {
-        // Get the non-local target block
-
-        llvm::BasicBlock *non_local = uncond_br->getSuccessor();
-
-        llvm::Constant *zero =
-            llvm::ConstantInt::get(llvm::Type::getInt64Ty(tgt_context), 0);
-        llvm::Constant *order = NULL;
-
-        unsigned i = 0;
-        for (llvm::BasicBlock *block : rpo) {
-          if (block == non_local) {
-            order =
-                llvm::ConstantInt::get(llvm::Type::getInt64Ty(tgt_context), i);
-            break;
-          }
-
-          i++;
-        }
-
-        NIFTY_ASSERT(order,
-                     "Non-local exit block " + non_local->getNameOrAsOperand()
-                         + " not found in the function");
-
-        cocka2_exit_value = tgt_builder.CreateAdd(
-            zero,
-            order,
-            "cocka2_exit_value_" + cloned_start->getNameOrAsOperand());
-
-      }
-      // Conditional branch -> exit_value based on select of the condition
-      if(cond_br) {
-        llvm::BasicBlock *non_local1 = cond_br->getSuccessor(0);
-        llvm::BasicBlock *non_local2 = cond_br->getSuccessor(1);
-        llvm::Value *br_cond = cond_br->getCondition();
-        llvm::Constant *order1 = NULL, *order2 = NULL;
-
-        unsigned i = 0;
-        for (llvm::BasicBlock *block : rpo) {
-          if (block == non_local1)
-            order1 =
-                llvm::ConstantInt::get(llvm::Type::getInt64Ty(tgt_context), i);
-          if (block == non_local2)
-            order2 =
-                llvm::ConstantInt::get(llvm::Type::getInt64Ty(tgt_context), i);
-
-          if (order1 && order2)
-            break;
-          i++;
-        }
-
-        NIFTY_ASSERT(order1 && order2,
-                     "At least one of the non-local exit "
-                     "blocks out of : "
-                         + non_local1->getNameOrAsOperand() + " and "
-                         + non_local2->getNameOrAsOperand()
-                         + " not found in the function!");
-        cocka2_exit_value = tgt_builder.CreateSelect(
-            br_cond,
-            order1,
-            order2,
-            "cocka2_exit_value_" + cloned_start->getNameOrAsOperand());
-      }
-      if(sw) cocka2_exit_value = switch_term(sw, &tgt_builder, cloned_start, cloned_term, &tgt_context, &rpo);
-      // Add the branch value in the phi node.
-      tgt_exit_phi->addIncoming(cocka2_exit_value, cloned_start);
-      // phi_blocks.try_emplace(cocka2_exit_value, start_block);
-    }
-
-    // Consume the value of non-local exit block.
-    tgt_builder.SetInsertPoint(tgt_cocka2_exit_block->getTerminator());
-    llvm::FunctionType *func =
-        llvm::FunctionType::get(llvm::Type::getVoidTy(tgt_context),
-                                llvm::Type::getInt64Ty(tgt_context),
-                                false);
-    // Getting the string of the type
-    std::string ty = "store_exit";
-    llvm::FunctionCallee func_callee =
-        tgt_out_module->getOrInsertFunction(ty, func);
-    llvm::CallInst *store_call =
-        tgt_builder.CreateCall(func_callee, { tgt_exit_phi });
-  }
-
+  // Redirect exit edges to the new cocka2 exit block
   for (llvm::BasicBlock *orig_block : src_blocks) {
     llvm::BasicBlock *clone_block =
         dyn_cast<llvm::BasicBlock>(src_vmap[orig_block]);
