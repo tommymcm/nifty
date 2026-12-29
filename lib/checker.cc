@@ -154,9 +154,9 @@ void Match_Checker::add_local_naming(llvm::Value *val) {
     return;
   // If it has already been mapped before
   // Incorrect if the input code has variables with the same suffix
-  if (llvm::StringRef(val->getNameOrAsOperand()).ends_with("__cocka2.tmp"))
+  if (llvm::StringRef(val->getNameOrAsOperand()).starts_with("$"))
     return;
-  std::string new_name = std::to_string(this->counter++) + "__cocka2.tmp";
+  std::string new_name = std::string("$") + std::to_string(this->counter++);
   val->setName(new_name);
 }
 void Match_Checker::add_local_matching(llvm::Value *src_val,
@@ -172,12 +172,12 @@ void Match_Checker::add_local_matching(llvm::Value *src_val,
   this->add_local_naming(src_val);
   this->add_local_naming(tgt_val);
   // Check if the target value already has a name assigned
-  if (llvm::StringRef(tgt_val->getNameOrAsOperand()).ends_with("__cocka2.tmp"))
+  if (llvm::StringRef(tgt_val->getNameOrAsOperand()).starts_with("$"))
     this->local_matches[src_val->getNameOrAsOperand()] =
         tgt_val->getNameOrAsOperand();
   else {
     std::string new_tgt_name =
-        std::to_string(this->counter++) + "__tgt.cocka2.tmp";
+        std::string("$") + std::to_string(this->counter++);
     tgt_val->setName(new_tgt_name);
     this->local_matches[src_val->getNameOrAsOperand()] = new_tgt_name;
   }
