@@ -102,13 +102,24 @@ struct GumTree {
   bool is_valid_id(int id);
   GumNode *get_match_or_null(int id);
   GumNode *get_match_or_null(GumNode *node);
-  
+
   /** Save the matching and dirty info from GumNodes into matches and is_dirty
    */
   void save_matching();
   void save_matching_node(GumNode *node);
+  void recompute_dirty(GumNode *node,
+                       llvm::StringMap<std::string> &local_matches);
+  void recompute_dirty_instr(GumNode *node,
+                             llvm::StringMap<std::string> &local_matches);
+  bool is_clean_instr(GumNode *node,
+                      llvm::StringMap<std::string> &local_matches);
+  bool is_clean_phi(llvm::Instruction *src_instr,
+                    llvm::Instruction *tgt_instr,
+                    llvm::StringMap<std::string> &local_matches);
+  bool is_clean_switch(llvm::Instruction *src_instr,
+                       llvm::Instruction *tgt_instr,
+                       llvm::StringMap<std::string> &local_matches);
   GumNode *compute_lca(llvm::DenseSet<int> &is_dirty);
-
 };
 void get_instruction_gumnodes(llvm::DenseSet<GumNode *> *nodes, GumNode *node);
 

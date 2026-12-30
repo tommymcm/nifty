@@ -1,3 +1,4 @@
+#include <llvm/ADT/BreadthFirstIterator.h>
 #include <llvm/ADT/Hashing.h>
 #include <llvm/ADT/PostOrderIterator.h>
 #include <llvm/ADT/STLExtras.h>
@@ -480,7 +481,10 @@ static GumNode *build_region(
 
     // Build direct block children.
     llvm::RegionInfo *info = region->getRegionInfo();
-    for (llvm::BasicBlock *block : region->blocks()) {
+
+    for (llvm::BasicBlock *block : llvm::breadth_first(region->getEntry())) {
+      if (!region->contains(block))
+        continue;
       // Skip subregion entry blocks.
       if (region->getSubRegionNode(block))
         continue;
@@ -1104,16 +1108,17 @@ GumTree::GumTree(GumTree *tree) {
 }
 
 /** GumTree Helper functions */
-bool GumTree::is_valid_id(int id){
+bool GumTree::is_valid_id(int id) {
   return node_ids.contains(id);
 }
 
-GumNode *GumTree::get_match_or_null(int id){
-  if(is_valid_id(id) && id_matches.contains(id) && is_valid_id(id_matches[id])) return node_ids[id_matches[id]];
+GumNode *GumTree::get_match_or_null(int id) {
+  if (is_valid_id(id) && id_matches.contains(id) && is_valid_id(id_matches[id]))
+    return node_ids[id_matches[id]];
   return NULL;
 }
 
-GumNode *GumTree::get_match_or_null(GumNode *node){
+GumNode *GumTree::get_match_or_null(GumNode *node) {
   NIFTY_ASSERT(node, std::string("NULL GumNode passed to ") + __FUNCTION__);
   return get_match_or_null(node->idx);
 }
@@ -1166,5 +1171,356 @@ GumNode *GumTree::compute_lca(llvm::DenseSet<int> &is_dirty) {
   }
 
   return lca;
+}
+
+// TODO: only recomputing for instructions. Do also for blocks
+void GumTree::recompute_dirty(GumNode *node,
+                              llvm::StringMap<std::string> &local_matches) {
+  if (node->is_instr)
+    recompute_dirty_instr(node, local_matches);
+  else
+    for (GumNode *child : node->children)
+      recompute_dirty(child, local_matches);
+}
+void GumTree::recompute_dirty_instr(
+    GumNode *node,
+    llvm::StringMap<std::string> &local_matches) {
+
+  if (id_matches.count(node->idx)) {
+    node->dirty = true;
+    is_dirty.insert(node->idx);
+    return;
+  }
+  if (!is_clean_instr(node, local_matches)) {
+    node->dirty = true;
+    is_dirty.insert(node->idx);
+  } else {
+    node->dirty = false;
+    is_dirty.erase(node->idx);
+  }
+}
+
+bool GumTree::is_clean_instr(GumNode *node,
+                             llvm::StringMap<std::string> &local_matches) {
+  llvm::Instruction *src_instr = node->instr,
+                    *tgt_instr = get_match_or_null(node)->instr;
+  NIFTY_ASSERT(src_instr,
+               "GumNode for a source instruction has a null instruction\n ");
+  NIFTY_ASSERT(tgt_instr,
+               "GumNode for a target instruction has a null instruction\n ");
+
+  if (src_instr->getNumOperands() != tgt_instr->getNumOperands())
+    return false;
+
+  llvm::Module *src_module = src_instr->getModule(),
+               *tgt_module = tgt_instr->getModule();
+
+  // Check the syntactic equality of instructions after mapping variable names
+
+  // Phi nodes and switches need special care
+  if (auto *src_phi = llvm::dyn_cast<llvm::PHINode>(src_instr))
+    return is_clean_phi(src_instr, tgt_instr, local_matches);
+  if (auto *src_sw = llvm::dyn_cast<llvm::SwitchInst>(src_instr))
+    return is_clean_switch(src_instr, tgt_instr, local_matches);
+
+  llvm::SmallVector<std::pair<size_t, std::string>> map, rev_map;
+  for (size_t i = 0; i < src_instr->getNumOperands(); i++) {
+    llvm::Value *src_op = src_instr->getOperand(i);
+    // Global values and function declarations always need to have the same
+    // declaration
+    // Renaming them is not necessary, as they must have the same name is source
+    // and target
+    if (auto *src_gv = llvm::dyn_cast<llvm::GlobalVariable>(src_op)) {
+      llvm::GlobalVariable *tgt_gv =
+          tgt_module->getGlobalVariable(src_gv->getNameOrAsOperand(), true);
+      // Some changes in declarations are refined only in one direction
+      // E.g. 8 -> 16 ok, but not 16 -> 8
+      if (tgt_gv) {
+        std::string src_decl, tgt_decl;
+        llvm::raw_string_ostream src_str(src_decl), tgt_str(tgt_decl);
+        src_gv->print(src_str);
+        tgt_gv->print(tgt_str);
+        if (src_decl != tgt_decl)
+          return false;
+      } else
+        return false;
+    }
+
+    // Function call, the signature only needs to be checked if it is a
+    // declaration. Otherwise, Cocka2 runs a validation check on the function.
+    if (auto *src_gf = llvm::dyn_cast<llvm::Function>(src_op)) {
+      llvm::Function *tgt_gf =
+          tgt_module->getFunction(src_gf->getNameOrAsOperand());
+      if (!tgt_gf)
+        return false;
+      size_t num_decls = src_gf->isDeclaration() + tgt_gf->isDeclaration();
+      if (num_decls == 1)
+        return false;
+      if (num_decls == 2) {
+        std::string src_decl, tgt_decl;
+        llvm::raw_string_ostream src_str(src_decl), tgt_str(tgt_decl);
+        src_gf->print(src_str);
+        tgt_gf->print(tgt_str);
+        if (src_decl != tgt_decl)
+          return false;
+      }
+    }
+
+    // Local variable
+    if (auto *src_iv = llvm::dyn_cast<llvm::Instruction>(src_op)) {
+      std::string src_name = src_iv->getNameOrAsOperand();
+      if (!local_matches.count(src_name))
+        return false;
+      std::string tgt_name = local_matches.lookup(src_name);
+      map.emplace_back(i, tgt_name);
+      rev_map.emplace_back(i, src_name);
+    }
+
+    // Function call argument
+    if (auto *src_arg = llvm::dyn_cast<llvm::Argument>(src_op)) {
+      std::string src_name = src_arg->getNameOrAsOperand();
+      if (!local_matches.count(src_name))
+        return false;
+      std::string tgt_name = local_matches.lookup(src_name);
+      map.emplace_back(i, tgt_name);
+      rev_map.emplace_back(i, src_name);
+    }
+
+    // Basic Block
+    if (auto *src_bb = llvm::dyn_cast<llvm::BasicBlock>(src_op)) {
+      std::string src_name = src_bb->getNameOrAsOperand();
+      if (!local_matches.count(src_name))
+        return false;
+      std::string tgt_name = local_matches.lookup(src_name);
+      map.emplace_back(i, tgt_name);
+      rev_map.emplace_back(i, src_name);
+    }
+  }
+
+  // Mapping all operands
+  for (size_t i = 0; i < map.size(); i++) {
+    auto [idx, tgt_name] = map[i];
+    src_instr->getOperand(idx)->setName(tgt_name);
+  }
+  // Mapping the value itself
+  std::string src_orig_name = src_instr->getNameOrAsOperand();
+  if (!src_instr->getType()->isVoidTy()) {
+    std::string tgt_name = tgt_instr->getNameOrAsOperand();
+    src_instr->setName(tgt_name);
+  }
+
+  // All cases covered -> check syntactic equality of instructions
+  std::string src_instr_str, tgt_instr_str;
+  llvm::raw_string_ostream src_str(src_instr_str), tgt_str(tgt_instr_str);
+  src_instr->print(src_str);
+  tgt_instr->print(tgt_str);
+  if (src_instr_str != tgt_instr_str)
+    return false;
+
+  // Rename the values back
+  for (size_t i = 0; i < rev_map.size(); i++) {
+    auto [idx, src_name] = rev_map[i];
+    src_instr->getOperand(idx)->setName(src_name);
+  }
+
+  // Rename the instruction itself to original value
+  if (!src_instr->getType()->isVoidTy())
+    src_instr->setName(src_orig_name);
+
+  return true;
+}
+
+bool GumTree::is_clean_phi(llvm::Instruction *src_instr,
+                           llvm::Instruction *tgt_instr,
+                           llvm::StringMap<std::string> &local_matches) {
+  NIFTY_ASSERT(
+      src_instr && tgt_instr,
+      "src_instr and tgt_instr to Match_Checker::check_phi cannot be NULL\n");
+
+  llvm::PHINode *src_phi = llvm::dyn_cast<llvm::PHINode>(src_instr),
+                *tgt_phi = llvm::dyn_cast<llvm::PHINode>(tgt_instr);
+  NIFTY_ASSERT(
+      src_phi,
+      "src_instr passed to Match_Checker::check_phi must be a phi instruction\n");
+
+  if (!tgt_phi
+      || src_phi->getNumIncomingValues() != tgt_phi->getNumIncomingValues())
+    return false;
+
+  llvm::SmallVector<std::pair<size_t, std::string>> value_map, bb_map,
+      rev_value_map, rev_bb_map;
+  // Going through all phi tuples
+  for (size_t i = 0; i < src_phi->getNumIncomingValues(); i++) {
+    llvm::Value *src_val = src_phi->getIncomingValue(i);
+    llvm::BasicBlock *src_bb = src_phi->getIncomingBlock(i);
+
+    // Local variable
+    if (auto *src_iv = llvm::dyn_cast<llvm::Instruction>(src_val)) {
+      std::string src_name = src_iv->getNameOrAsOperand();
+      if (!local_matches.count(src_name))
+        return false;
+      std::string tgt_name = local_matches.lookup(src_name);
+      value_map.emplace_back(i, tgt_name);
+      rev_value_map.emplace_back(i, src_name);
+    }
+
+    // Function call argument
+    if (auto *src_arg = llvm::dyn_cast<llvm::Argument>(src_val)) {
+      std::string src_name = src_arg->getNameOrAsOperand();
+      if (!local_matches.count(src_name))
+        return false;
+      std::string tgt_name = local_matches.lookup(src_name);
+      value_map.emplace_back(i, tgt_name);
+      rev_value_map.emplace_back(i, src_name);
+    }
+
+    // Unlike the value, basic block must always be renamed
+    std::string src_bb_name = src_bb->getNameOrAsOperand();
+    if (!local_matches.count(src_bb_name))
+      return false;
+    std::string tgt_bb_name = local_matches.lookup(src_bb_name);
+    bb_map.emplace_back(i, tgt_bb_name);
+    rev_bb_map.emplace_back(i, src_bb_name);
+  }
+
+  // Record the names of the phi nodes themselves
+  std::string src_orig_name = src_phi->getNameOrAsOperand();
+  std::string tgt_name = tgt_phi->getNameOrAsOperand();
+
+  // Mapping all values
+  for (size_t i = 0; i < value_map.size(); i++) {
+    auto [idx, tgt_name] = value_map[i];
+    src_phi->getIncomingValue(idx)->setName(tgt_name);
+  }
+
+  // Mapping all basic blocks
+  for (size_t i = 0; i < bb_map.size(); i++) {
+    auto [idx, tgt_name] = bb_map[i];
+    src_phi->getIncomingBlock(idx)->setName(tgt_name);
+  }
+
+  // Mapping the value itself
+  src_phi->setName(tgt_name);
+
+  // Check syntactically equal
+  std::string src_phi_str, tgt_phi_str;
+  llvm::raw_string_ostream src_str(src_phi_str), tgt_str(tgt_phi_str);
+  src_phi->print(src_str);
+  tgt_phi->print(tgt_str);
+  if (src_phi_str != tgt_phi_str)
+    return false;
+
+  // Remapping all values
+  for (size_t i = 0; i < rev_value_map.size(); i++) {
+    auto [idx, src_name] = rev_value_map[i];
+    src_phi->getIncomingValue(idx)->setName(src_name);
+  }
+
+  // Remapping all basic blocks
+  for (size_t i = 0; i < rev_bb_map.size(); i++) {
+    auto [idx, src_name] = rev_bb_map[i];
+    src_phi->getIncomingBlock(idx)->setName(src_name);
+  }
+
+  // Rename the instruction itself to original value
+  src_phi->setName(src_orig_name);
+
+  return true;
+}
+bool GumTree::is_clean_switch(llvm::Instruction *src_instr,
+                              llvm::Instruction *tgt_instr,
+                              llvm::StringMap<std::string> &local_matches) {
+
+                                NIFTY_ASSERT(
+      src_instr && tgt_instr,
+      "src_instr and tgt_instr to Match_Checker::check_switch cannot be NULL\n");
+
+  llvm::SwitchInst *src_sw = llvm::dyn_cast<llvm::SwitchInst>(src_instr),
+                   *tgt_sw = llvm::dyn_cast<llvm::SwitchInst>(tgt_instr);
+  NIFTY_ASSERT(
+      src_sw,
+      "src_instr passed to Match_Checker::check_swithc must be a switch instruction\n");
+
+  if (!tgt_sw || src_sw->getNumCases() != tgt_sw->getNumCases())
+    return false;
+
+  llvm::SmallVector<std::string> bb_map, rev_bb_map;
+
+  // Non-default basic blocks
+  for (auto &Case : src_sw->cases()) {
+    std::string src_bb_name = Case.getCaseSuccessor()->getNameOrAsOperand();
+    if (!local_matches.count(src_bb_name))
+      return false;
+    std::string tgt_bb_name = local_matches.lookup(src_bb_name);
+    bb_map.push_back(tgt_bb_name);
+    rev_bb_map.push_back(src_bb_name);
+  }
+
+  // Condition variable
+  std::string src_cond_name, tgt_cond_name;
+  llvm::Value *src_cond = src_sw->getCondition();
+
+  // Local variable
+  if (auto *src_iv = llvm::dyn_cast<llvm::Instruction>(src_cond)) {
+    src_cond_name = src_iv->getNameOrAsOperand();
+    if (!local_matches.count(src_cond_name))
+      return false;
+    tgt_cond_name = local_matches.lookup(src_cond_name);
+    src_iv->setName(tgt_cond_name);
+  }
+
+  // Function call argument
+  if (auto *src_arg = llvm::dyn_cast<llvm::Argument>(src_cond)) {
+    src_cond_name = src_arg->getNameOrAsOperand();
+    if (!local_matches.count(src_cond_name))
+      return false;
+    tgt_cond_name = local_matches.lookup(src_cond_name);
+    src_arg->setName(tgt_cond_name);
+  }
+
+  // Default BB
+  std::string src_def_name = src_sw->getDefaultDest()->getNameOrAsOperand();
+  if (!local_matches.count(src_def_name))
+    return false;
+  std::string tgt_def_name = local_matches.lookup(src_def_name);
+
+  // Map all non-default BBs
+  for (size_t i = 0; i < bb_map.size(); i++) {
+    auto &Case = *(src_sw->case_begin() + i);
+    llvm::BasicBlock *src_bb = Case.getCaseSuccessor();
+    std::string tgt_bb_name = bb_map[i];
+    src_bb->setName(tgt_bb_name);
+  }
+
+  // Map the condition if needed
+  if (!src_cond_name.empty())
+    src_cond->setName(tgt_cond_name);
+
+  // Map the default BB
+  src_sw->getDefaultDest()->setName(tgt_def_name);
+
+  // Check syntactically equal
+  std::string src_sw_str, tgt_sw_str;
+  llvm::raw_string_ostream src_str(src_sw_str), tgt_str(tgt_sw_str);
+  src_sw->print(src_str);
+  tgt_sw->print(tgt_str);
+  if (src_sw_str != tgt_sw_str)
+    return false;
+
+  // Revmap non-default BBs
+  for (size_t i = 0; i < rev_bb_map.size(); i++) {
+    std::string src_bb_name = rev_bb_map[i];
+    auto &Case = *(src_sw->case_begin() + i);
+    Case.getCaseSuccessor()->setName(src_bb_name);
+  }
+
+  // Revmap the condition if needed
+  if (!src_cond_name.empty())
+    src_sw->getCondition()->setName(src_cond_name);
+
+  // Revmap the default BB
+  src_sw->getDefaultDest()->setName(src_def_name);
+
+  return true;
 }
 } // namespace nifty

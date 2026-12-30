@@ -114,7 +114,7 @@ static llvm::SmallVector<GumNode *> collect_dirty(GumNode *src, GumNode *dst) {
 }
 
 static GumNode *find_lca(GumNode *src_root,
-                         const llvm::SmallVector<GumNode *> &dirty) {
+                        const llvm::DenseSet<GumNode *> &dirty) {
   // Walk each dirty node up to the root.
   llvm::DenseMap<GumNode *, unsigned> ancestor_count;
   for (GumNode *node : dirty) {
@@ -231,9 +231,41 @@ static bool same_signature(llvm::Function *src, llvm::Function *dst) {
   return true;
 }
 
+static unsigned rename_value(llvm::Value &val, unsigned counter) {
+  std::string new_name = std::string("$") + std::to_string(counter);
+  bool rename = false;
+  if (auto *v = llvm::dyn_cast<llvm::Argument>(&val))
+    rename = true;
+  if (auto *v = llvm::dyn_cast<llvm::Instruction>(&val))
+    if (!v->getType()->isVoidTy())
+      rename = true;
+  if (auto *v = llvm::dyn_cast<llvm::BasicBlock>(&val))
+    rename = true;
+  if (rename) {
+    val.setName(new_name);
+    counter++;
+  }
+  return counter;
+}
+static unsigned rename_values_bb(llvm::BasicBlock &bb, unsigned counter) {
+  counter = rename_value(bb, counter);
+  for (llvm::Instruction &instr : bb)
+    counter = rename_value(instr, counter);
+
+  return counter;
+}
+static void rename_values_func(llvm::Function *fun) {
+  unsigned counter = 0;
+  for (llvm::Argument &arg : fun->args())
+    rename_value(arg, counter++);
+  for (llvm::BasicBlock &bb : *fun)
+    counter = rename_values_bb(bb, counter);
+}
 DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
   // COCKA2 TODO: potentially different initialization for DiffResult, where
   // DiffStats are being passed from the caller
+  rename_values_func(src);
+  rename_values_func(dst);
   DiffResult result;
   DiffStats *diff_stats = result.diff_stats;
   std::list<GumNode> gumnodes = {};
@@ -293,15 +325,7 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
   }
 
   // Output the GumTree, if requested.
-  if (options.dump_gumtree) {
-    println("----");
-    println("---- SRC CFG (", src->getName(), ") ----");
-    print(tree.src);
-    println("----");
-
-    println("---- DST CFG (", dst->getName(), ") ----");
-    print(tree.dst);
-    println("----");
+  
 
     // println("---- SRC TREE (", src->getName(), ") ----");
     // print(tree.src, true);
@@ -320,7 +344,7 @@ DiffResult diff(llvm::Function *src, llvm::Function *dst, DiffOptions options) {
     debugln("---------- LOOP after dst --------");
     debugln("-----------------------");
     */
-  }
+  
 
   // If there are no dirty nodes, then we don't need to extract any nodes.
   if (!tree.is_dirty.size()) {
